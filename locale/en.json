@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "AI teach",
+    "description": "Type /teach <topic> in the composer (images and other attachments allowed) to start an AI blackboard lesson: a short pre-class assessment first (skippable), then staged board pages with a spoken script (single problem or a full systematic course with a teaching plan you confirm). The classroom shows in the right sidebar: Songti board, live writing with synced subtitles, page switching that remembers where you stopped, PDF export, and diagrams drawn faithfully whenever the problem has a figure. edge-tts narration with selectable voices, interrupt mid-lecture to ask by text or built-in speech recognition. After class the teacher asks how much homework you want, writes an A4 question PDF plus a secret answer/explanation PDF (formulas and charts checked by screenshot; answers unlock after you submit), and grades your uploaded photos or typed answers question by question. Settings cover exam name and countdown, learning goal, both names, voice and speech rate."
+  }
+}

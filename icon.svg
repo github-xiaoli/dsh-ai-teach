@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-label="AI teach">
+  <rect x="8" y="16" width="112" height="80" rx="10" fill="#234d35"/>
+  <rect x="8" y="16" width="112" height="80" rx="10" fill="none" stroke="#c9a06a" stroke-width="8"/>
+  <path d="M28 42h34M28 56h46M28 70h26" stroke="#f2ecd8" stroke-width="6" stroke-linecap="round"/>
+  <path d="M78 40c8-6 18-4 22 4s0 18-9 20c-7 2-14-2-16-8" fill="none" stroke="#ffe08a" stroke-width="6" stroke-linecap="round"/>
+  <path d="M84 64l4-2" stroke="#ffe08a" stroke-width="6" stroke-linecap="round"/>
+  <rect x="62" y="100" width="56" height="10" rx="5" fill="#c9a06a"/>
+  <rect x="70" y="110" width="40" height="8" rx="4" fill="#8f6e45"/>
+</svg>

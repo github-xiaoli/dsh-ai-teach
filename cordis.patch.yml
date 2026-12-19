@@ -1,0 +1,18 @@
+- insert:
+    - id: ai-teach
+      name: '@local/dsh-ai-teach'
+      config: {}
+    # 内置语音识别（SenseVoice 本地模型）供课堂「语音打断 / 语音提问」使用
+    - id: ai-teach-speech-to-text
+      name: '@deepseek-ai/dsh-experimental-speech-to-text'
+      config:
+        defaultProvider: sensevoice-local
+        language: zh
+    - id: ai-teach-speech-sensevoice
+      name: '@deepseek-ai/dsh-experimental-speech-to-text-sensevoice'
+      config:
+        dataRoot: !!js dshHomePath('speech-to-text', 'sensevoice')
+        precision: int8
+        # 单一来源会跳过探测，直接从这里下载；国内网络用 hf-mirror 更稳
+        modelOrigins:
+          - https://hf-mirror.com

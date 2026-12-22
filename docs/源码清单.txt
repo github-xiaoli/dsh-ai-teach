@@ -1,5 +1,5 @@
-﻿# dsh-ai-teach source manifest (relative path | bytes | sha256)
-# generated 2026-12-19 21:2x (flow fit rAF, attachment media fallback, liveNext flow hint)
+# dsh-ai-teach source manifest (relative path | bytes | sha256)
+# generated 2026-12-22 (LICENSE zh/en, circuit-textbook prompt + parts, manual TTS play/seek, even layout)
 assets/geo-runtime.js | 29673 | 26315c97b373317ffefd49176c15cd6914a039eda1842d400b88ac85e130d54d
 assets/katex/fonts/KaTeX_AMS-Regular.woff2 | 28076 | 0cdd387c9590a1a9f9794560022dbb59654a7d86f187aa0c81495ad42d3a7308
 assets/katex/fonts/KaTeX_Caligraphic-Bold.woff2 | 6912 | de7701e42cf1f4cf0b766c03fb27977207eee2f4fd5d76fa82188406da43ea4c
@@ -23,21 +23,26 @@ assets/katex/fonts/KaTeX_Typewriter-Regular.woff2 | 13568 | 71d517d67827787cfabd
 assets/katex/katex.min.css | 23335 | 717bc9ae7853b61f0f76455dddf0ecd4f527a783f42de2ac24684899c1c46258
 assets/katex/katex.min.js | 275414 | e6bfe5deebd4c7ccd272055bab63bd3ab2c73b907b6e6a22d352740a81381fd4
 assets/katex/katex.mjs | 606245 | 3de582c88577c17a667658525d0387138a02467d822fda25cc00e5886ca496ef
-client.js | 151788 | 9831d3eb474a6c95f6231881e6514f963559880994b2591117da1a81de9cee3f
+client.js | 161013 | 030e7f4de14838a6518689d933b1bab85f34ffa6898e21093697ced0c214d606
 cordis.patch.yml | 717 | 2b7d4aa5db5977b0dd8b7e4e275041819ca24db4a700d7561b60079d64ea2ec1
 icon.svg | 748 | cabc5aee358d9ddf4a8237f8d063fb7ae1e6eb010c7f3b3401cf18baeb8218df
-index.js | 118669 | 941e15ac583f48c19380de5f55fb3050abe8a6e88740d49616c1e08b814c6c0e
+index.js | 131302 | 5f271f4012b70c0d102272df1524831efad88da290c278a69fa0e1f7425bcc9f
 lib/chrome.js | 5122 | 30b4bd0f89468b7788622fd38daab82a29e8224f1d3b8f0615ac638c8e53bbc0
 lib/edge_tts_synth.py | 624 | f082711d15776422d076859a3c270b39f038333461b8c50f428912c44865972d
+lib/image_zoom.py | 1864 | 2c56dcc9ceb560d7b0f87f03d4f61d405d5efc56925ec329f0198ee84e1770f5
+lib/imageops.js | 3301 | 86c047249fa8462447d3a61e0aa046250df8dac3f6e767d3abc1a83abbf0f8ff
 lib/media.js | 3222 | 93c90b651c3c76f85e2eeb89877c87213e7ee981801b872ff3fa771fd22bb0ea
-lib/projection.js | 13196 | ae589a8e844b80aab3b8676c09a0f996223e63f0597532a3e545e6d7d2b5c63e
-lib/prompt.js | 58584 | 5d95928652f48359ea362f9e7a578d0e81d3cf5df00bb4e8eaae1e23e1dec045
-lib/render.js | 49659 | 11f2270cef3dfb4f2335d62dcd1d9f1d60c004fd4055cd3a607ffeccd6a7d9cf
+lib/projection.js | 13323 | 6a17b9be3d40b45bee0c1d219ae3defc35cd1d6a08421cd2941ee15971897dfc
+lib/prompt.js | 77130 | dd7214c8c8caca52d410da44fe83cabeba36758c7c3c6103be1dccaced98c9ab
+lib/render.js | 56087 | 8386ba4507e40b8fa619f62e3855abd6f3f643f7105b4269af53ce6fd4f2e9a6
 lib/settings.js | 3017 | 32d8b33f61f66c7239b6aa5edb26dfceef20b2f108aeaf84832744802279bd59
 lib/store.js | 9241 | 576b807b8a7a585a94a156e7ed74e838147e2c786755e0d9fb6aaee36d6e7f18
 lib/tts.js | 8063 | 9a72c78bb5fbea15493841d6390c5e1adf7cfa3993ad82cc76791316ec1ab935
 lib/util.js | 5261 | ec684d0bb4315057bcf07f9f8931dd201675b1cd300d4a2170c864e61b3cb2fe
+LICENSE | 10620 | 49a48775c958ba556ba3dcfe960e43b32d51c48418111963ac097d32081f0433
+LICENSE.en.md | 12803 | 8d4ddf3ecb37184401ab58c312b73b6638e391e426f37db7e1bf18e548a47aca
+LICENSE.md | 10788 | af055a1e8ed3a4616bc214111abb4b5ccf0906fd47c443b946fe4eeb85e7335a
 locale/en.json | 1036 | 8f89e505c99b554e5bc0acf7c616999ccefb332a21f5f633df133d8d4c4ed430
 locale/zh.json | 830 | f82d06f6fa10cd67efe4ba1261e16cb3e476e6cf69bcd7d0a05b6829aef64f72
-package.json | 865 | 6efbfaf4724a7cd25678dd6ff9df8ec1a7a96dfd25d1fdea6b74ee4759f3d4a0
-README.md | 18023 | 8f9e3915c2d071cc0355afce0b9c7fd84877922eda125d8986b9689e54674ff3
+package.json | 958 | 49651774a07171bec01403304714cc4089177e67307534e81d4c86c0bc4220ed
+README.md | 20608 | e4afd173a189523658c37e2c797cdb7aae2a66c8cfbe18ce1aa6ea4992a9dad9

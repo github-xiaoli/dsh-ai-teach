@@ -17,6 +17,8 @@ window.__ModuleLoader__.load({
     const React = require('react')
     const h = React.createElement
     const ROUTE = '/x-ai-teach'
+    /** 本版客户端代码的「版本戳」：用来给 <link>/内联样式加 ?v= 强制刷新（插件热重载后页面样式不致变旧） */
+    const BUILD_TAG = String(Date.now())
     const PORTRAIT = "'SimSun','宋体','Songti SC','NSimSun',serif"
 
     // ------------------------------------------------------------- tiny helpers
@@ -49,6 +51,53 @@ window.__ModuleLoader__.load({
 
     function escapeText(value) {
       return String(value ?? '').replace(/[&<>"]/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[ch]))
+    }
+
+    /** 🖍 黑板「哪里变化哪里冒一个」：新出现的 block 旁闪一个 🖍，1 秒后消失。 */
+    function markCrayon(el) {
+      if (!el || !el.classList) return
+      try {
+        el.classList.remove('has-crayon')
+        void el.offsetWidth // 重启 CSS 动画
+        el.classList.add('has-crayon')
+        if (el.__crayonTimer) clearTimeout(el.__crayonTimer)
+        el.__crayonTimer = setTimeout(() => { try { el.classList.remove('has-crayon') } catch {} }, 1000)
+      } catch {}
+    }
+
+    /** 「一个字一个字打上去」：新出现的 block 文字逐字显现（约 22ms/字，总共 ≤4 秒）。 */
+    function typewriteBlock(el) {
+      if (!el || el.__twTimer || el.__twDone) return
+      try {
+        const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT, null)
+        const parts = []
+        let total = 0
+        while (walker.nextNode()) {
+          const node = walker.currentNode
+          const text = node.nodeValue || ''
+          if (text.trim() === '') continue
+          parts.push({ node, text })
+          total += text.length
+        }
+        if (total === 0) return
+        const started = Date.now()
+        const dur = Math.min(4000, Math.max(500, total * 22))
+        for (const p of parts) p.node.nodeValue = ''
+        el.__twTimer = setInterval(() => {
+          const t = Math.min(1, (Date.now() - started) / dur)
+          let left = Math.floor(total * t)
+          for (const p of parts) {
+            const n = Math.max(0, Math.min(p.text.length, left))
+            if (p.node.nodeValue.length !== n) p.node.nodeValue = p.text.slice(0, n)
+            left -= p.text.length
+          }
+          if (t >= 1) {
+            clearInterval(el.__twTimer)
+            el.__twTimer = null
+            el.__twDone = true
+          }
+        }, 30)
+      } catch { /* ignore */ }
     }
 
     // geo 引擎（同一份文件 host 也用于静态 SVG）——客户端按需加载一次
@@ -159,7 +208,7 @@ window.__ModuleLoader__.load({
         let top = Infinity
         let right = -Infinity
         let bottom = -Infinity
-        const nodes = w.querySelectorAll('.tb-block.is-shown')
+        const nodes = w.querySelectorAll('.tb-block.is-shown, .tb-section-head')
         nodes.forEach((node) => {
           const r = node.getBoundingClientRect()
           if (r.width <= 0 || r.height <= 0) return
@@ -232,7 +281,7 @@ window.__ModuleLoader__.load({
       const onPointerDown = (event) => {
         if (event.button !== 0) return
         const t = event.target
-        if (t && t.closest && t.closest('input,button,[data-geo-pt],.tb-geo-ctl')) return
+        if (t && t.closest && t.closest('input,button,[data-geo-pt],.tb-geo-ctl,.tb-section-head')) return
         dragRef.current = { x: event.clientX, y: event.clientY, vx: viewRef.current.x, vy: viewRef.current.y }
         try { event.currentTarget.setPointerCapture(event.pointerId) } catch { /* ignore */ }
       }
@@ -252,6 +301,7 @@ window.__ModuleLoader__.load({
       return h('div', {
         className: 'ai-teach-flowboard', ref: outerRef,
         onPointerDown, onPointerMove, onPointerUp: endDrag, onPointerCancel: endDrag,
+        onDragStart: (e) => { try { e.preventDefault() } catch {} },
       },
         h('div', {
           className: 'ai-teach-flowworld', ref: setWorld,
@@ -746,8 +796,12 @@ window.__ModuleLoader__.load({
       React.useEffect(() => {
         const root = stageRef.current
         if (!root) return
-        const blocks = root.querySelectorAll('.tb-block')
-        blocks.forEach((node, i) => node.classList.toggle('is-shown', i < shownCount))
+        const blocks = root.querySelectorAll('.tb-block:not(.tb-sub)')
+        blocks.forEach((node, i) => {
+          const now = i < shownCount
+          if (now && !node.classList.contains('is-shown')) { markCrayon(node); typewriteBlock(node) }
+          node.classList.toggle('is-shown', now)
+        })
       }, [shownCount, pageIndex, board])
 
       function computeShown(elapsed, dur, thresholds) {
@@ -1424,6 +1478,10 @@ window.__ModuleLoader__.load({
       const [quizError, setQuizError] = React.useState('')
       const [gameState, setGameState] = React.useState(null)
       const [audioCaption, setAudioCaption] = React.useState('')
+      const [audioPlaying, setAudioPlaying] = React.useState(false)
+      const [audioTime, setAudioTime] = React.useState(0)
+      const [audioDur, setAudioDur] = React.useState(0)
+      const clipFinishRef = React.useRef(null)
       const [busy, setBusy] = React.useState('')
       const [toolsUnlocked, setToolsUnlocked] = React.useState(false)
       const [paused, setPaused] = React.useState(false)
@@ -1497,16 +1555,46 @@ window.__ModuleLoader__.load({
 
       React.useEffect(() => {
         const root = stageRef.current
-        if (!root) return
-        const nodes = root.querySelectorAll('.tb-block')
-        nodes.forEach((node, i) => node.classList.toggle('is-shown', i < shownCount))
-      }, [shownCount, view.pageIndex, board])
+        if (!root) return undefined
+        const nodes = root.querySelectorAll('.tb-block:not(.tb-sub)')
+        nodes.forEach((node, i) => {
+          const now = i < shownCount
+          if (now && !node.classList.contains('is-shown')) { markCrayon(node); if (!node.classList.contains('tb-section')) typewriteBlock(node) }
+          node.classList.toggle('is-shown', now)
+        })
+        // 讲题「板块」(section)：最后显示的那个板块展开，其余折叠；学生点标题可自己折叠/展开
+        // 板块内逐块显示：live.reveal = 当前板块显示前几个内块（不写 = 全显示）
+        const reveal = live && Number.isInteger(live.reveal) ? live.reveal : null
+        nodes.forEach((node, i) => {
+          if (!node.classList.contains('tb-section')) return
+          const wasOpen = node.classList.contains('is-open')
+          node.classList.toggle('is-open', i === shownCount - 1)
+          const body = node.querySelector(':scope > .tb-section-body')
+          const children = body ? Array.prototype.slice.call(body.children) : []
+          children.forEach((child, k) => {
+            const hide = i === shownCount - 1 && reveal !== null && k >= reveal
+            const wasHidden = child.classList.contains('is-hidden')
+            child.classList.toggle('is-hidden', hide)
+            // 🖍 新出现的内块：刚展开的板块里所有可见块，或 reveal 新放出来的块
+            if (i === shownCount - 1 && !hide && (wasHidden || !wasOpen)) { markCrayon(child); typewriteBlock(child) }
+          })
+        })
+        const onClick = (event) => {
+          const target = event.target
+          const head = target && target.closest ? target.closest('.tb-section-head') : null
+          if (!head) return
+          const section = head.closest('.tb-section')
+          if (section) section.classList.toggle('is-open')
+        }
+        root.addEventListener('click', onClick)
+        return () => root.removeEventListener('click', onClick)
+      }, [shownCount, view.pageIndex, board, liveSeq])
 
       // ---- geo 块：把静态 SVG 升级成「进度条 + 拖点」的黑板内交互版 ------------
       React.useEffect(() => {
         const root = stageRef.current
         if (!root) return
-        const nodes = root.querySelectorAll('.tb-block')
+        const nodes = root.querySelectorAll('.tb-block:not(.tb-sub)')
         const blocks = (pages[view.pageIndex] && Array.isArray(pages[view.pageIndex].blocks)) ? pages[view.pageIndex].blocks : []
         for (let i = 0; i < shownCount && i < nodes.length; i += 1) {
           const block = blocks[i]
@@ -1780,41 +1868,80 @@ window.__ModuleLoader__.load({
         await postLiveNext(seq)
       }
 
-      /** audio 块：预合成的朗读/对话音频，播放完按 hold 决定停还是继续。 */
+      /** audio 块：预合成的朗读/对话音频。显示后由学生手动 ▶ 播放 / ⏸ 暂停 / 拖进度条 / 结束；播完按 hold 决定停还是继续。 */
+      function fmtTime(sec) {
+        const t = Math.max(0, Math.round(Number(sec) || 0))
+        return Math.floor(t / 60) + ':' + String(t % 60).padStart(2, '0')
+      }
+
       function playClip(block, info) {
         const src = String(block.src || '')
         setAudioCaption(String(block.caption || '音频'))
         setStatus('audio')
+        setAudioPlaying(false)
+        setAudioTime(0)
+        setAudioDur(0)
         let finished = false
-        let guard = null
         const finish = () => {
           if (finished) return
           finished = true
-          if (guard) clearInterval(guard)
+          setAudioPlaying(false)
+          setAudioTime(0)
+          setAudioDur(0)
           setAudioCaption('')
+          clipFinishRef.current = null
           const clip = clipRef.current
           if (clip) { try { clip.pause() } catch {} clipRef.current = null }
           if (info.hold) { setStatus('hold'); return }
           if (willContinueRef.current && earlyRef.current) { setStatus('waiting'); return }
           requestNext(info.seq)
         }
+        clipFinishRef.current = finish
         if (src === '') { finish(); return }
         const url = src.startsWith('media:') ? `${ROUTE}/media/${src.slice(6)}` : src
         try {
           const clip = new Audio(url)
+          clip.preload = 'auto'
           clipRef.current = clip
+          clip.addEventListener('loadedmetadata', () => { if (Number.isFinite(clip.duration)) setAudioDur(clip.duration) })
+          clip.addEventListener('durationchange', () => { if (Number.isFinite(clip.duration)) setAudioDur(clip.duration) })
+          clip.addEventListener('timeupdate', () => setAudioTime(clip.currentTime || 0))
+          clip.addEventListener('play', () => setAudioPlaying(true))
+          clip.addEventListener('pause', () => setAudioPlaying(false))
           clip.addEventListener('ended', finish)
           clip.addEventListener('error', finish)
-          clip.play().catch(finish)
-          let lived = 0
-          guard = setInterval(() => {
-            if (finished || pausedRef.current) return
-            lived += 1000
-            if (lived >= 10 * 60 * 1000) finish()
-          }, 1000)
+          // 不自动播放：等学生自己点 ▶（可暂停 / 拖进度条 / 点「结束」）
         } catch {
           finish()
         }
+      }
+
+      /** 音频片段：▶ 播放 / ⏸ 暂停。 */
+      function toggleClipPlay() {
+        const clip = clipRef.current
+        if (!clip) return
+        if (clip.paused || clip.ended) {
+          if (clip.ended) { try { clip.currentTime = 0 } catch {} }
+          try { const p = clip.play(); if (p && p.catch) p.catch(() => {}) } catch {}
+        } else {
+          try { clip.pause() } catch {}
+        }
+      }
+
+      /** 音频片段：拖进度条 seek。 */
+      function seekClip(value) {
+        const clip = clipRef.current
+        if (!clip) return
+        const v = Number(value)
+        if (!Number.isFinite(v)) return
+        try { clip.currentTime = v } catch {}
+        setAudioTime(v)
+      }
+
+      /** 音频片段：学生点「结束」→ 当作听完，直接走后续流程。 */
+      function endClip() {
+        const f2 = clipFinishRef.current
+        if (f2) f2()
       }
 
       async function submitQuiz() {
@@ -2012,8 +2139,14 @@ window.__ModuleLoader__.load({
             : null,
           status === 'audio'
             ? h('div', { className: 'ai-teach-audio-clip' },
-                h('div', { className: 'ai-teach-audio-clip-title' }, '🔊 ' + (audioCaption || '音频播放中…')),
-                h('div', { className: 'ai-teach-audio-clip-hint' }, '听完会自动继续'))
+                h('div', { className: 'ai-teach-audio-clip-title' }, '🔊 ' + (audioCaption || '课文朗读')),
+                h('div', { className: 'ai-teach-audio-clip-row' },
+                  h('button', { className: 'ai-teach-btn primary', onClick: toggleClipPlay }, audioPlaying ? '⏸ 暂停' : '▶ 播放'),
+                  h('input', { className: 'ai-teach-audio-range', type: 'range', min: 0, max: Math.max(0, audioDur), step: 0.1, value: Math.min(audioTime, audioDur || 0), onChange: e => seekClip(Number(e.target.value)) }),
+                  h('span', { className: 'ai-teach-audio-time' }, fmtTime(audioTime) + ' / ' + fmtTime(audioDur)),
+                  h('button', { className: 'ai-teach-btn', onClick: endClip }, '结束')
+                ),
+                h('div', { className: 'ai-teach-audio-clip-hint' }, '点 ▶ 播放开始；可暂停、拖进度条；播完自动继续'))
             : null,
           status === 'asking' || status === 'answering' || status === 'answered'
             ? h('div', { className: 'ai-teach-ask' },
@@ -2044,7 +2177,7 @@ window.__ModuleLoader__.load({
           : null,
         h('div', { className: 'ai-teach-bottom' },
           h('span', { className: 'ai-teach-warn' },
-            paused ? '⏸ 已暂停' : status === 'playing' ? '🔊 老师正在讲…' : status === 'loading' ? '老师正在开口…' : status === 'waiting' ? '老师在想下一句…' : status === 'hold' ? '⏸ 等你反应' : status === 'quiz' ? '📝 随堂小测' : status === 'game' ? '🎮 互动游戏' : status === 'audio' ? '🔊 播放音频…' : ''),
+            paused ? '⏸ 已暂停' : status === 'playing' ? '🔊 老师正在讲…' : status === 'loading' ? '老师正在开口…' : status === 'waiting' ? '老师在想下一句…' : status === 'hold' ? '⏸ 等你反应' : status === 'quiz' ? '📝 随堂小测' : status === 'game' ? '🎮 互动游戏' : status === 'audio' ? '🔊 课文朗读（点 ▶ 播放）' : ''),
           h('div', { className: 'ai-teach-spacer' }),
           h('button', {
             className: 'ai-teach-btn' + (paused ? ' primary' : ''), onClick: togglePause,
@@ -2349,6 +2482,22 @@ window.__ModuleLoader__.load({
       const [board, setBoard] = React.useState(null)
       const [toast, setToast] = React.useState('')
       const toastTimer = React.useRef(null)
+      // 全屏讲课：把整个 AI 课堂面板切成全屏（Esc 退出）
+      const sideRef = React.useRef(null)
+      const [isFull, setIsFull] = React.useState(false)
+      React.useEffect(() => {
+        const onFs = () => { try { setIsFull(document.fullscreenElement === sideRef.current) } catch {} }
+        document.addEventListener('fullscreenchange', onFs)
+        return () => document.removeEventListener('fullscreenchange', onFs)
+      }, [])
+      const toggleFullscreen = () => {
+        const el = sideRef.current
+        if (!el) return
+        try {
+          if (document.fullscreenElement) document.exitFullscreen()
+          else if (el.requestFullscreen) el.requestFullscreen()
+        } catch {}
+      }
       const tabInfo = typeof props.useTabInfo === 'function' ? props.useTabInfo() : null
       const closeTab = () => {
         try {
@@ -2403,7 +2552,7 @@ window.__ModuleLoader__.load({
         : phase === 'homework' && teach.homework ? teach.homework.title
         : (teach.topic || 'AI 课堂')
 
-      return h('div', { className: 'ai-teach-side' },
+      return h('div', { className: 'ai-teach-side', ref: sideRef },
         h('div', { className: 'ai-teach-top' },
           h('span', { className: 'ai-teach-badge' }, 'AI 课堂'),
           h('span', { className: 'ai-teach-title' }, String(title || '')),
@@ -2411,7 +2560,8 @@ window.__ModuleLoader__.load({
             ? h('span', { className: 'ai-teach-exam' },
                 exam.label ? h('span', null, exam.label) : null,
                 exam.countdown ? h('span', { className: 'ai-teach-countdown' }, exam.countdown) : null)
-            : null),
+            : null,
+          h('button', { className: 'ai-teach-fsbtn', onClick: toggleFullscreen, title: '全屏讲课（Esc 退出）' }, isFull ? '⤢ 退出全屏' : '⛶ 全屏讲')),
         phase === 'starting'
           ? h('div', { className: 'ai-teach-empty-card' },
               h('div', { className: 'ai-teach-empty-title' }, `${settings.aiName || 'AI 老师'} 正在准备课堂…`),
@@ -2599,14 +2749,22 @@ window.__ModuleLoader__.load({
 .ai-teach-badge{padding:2px 8px;border-radius:999px;background:rgba(217,178,95,.2);color:#ffe09a;font-size:12px;font-weight:600;white-space:nowrap}
 .ai-teach-title{font-size:14px;font-weight:600;color:#fff2c8;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
 .ai-teach-exam{margin-left:auto;display:flex;gap:10px;align-items:center;white-space:nowrap;color:#d9d3bd;font-size:12px;min-width:0;overflow:hidden;text-overflow:ellipsis}
+.ai-teach-fsbtn{margin-left:auto;flex:none;background:transparent;border:1px solid rgba(255,255,255,.18);color:#d9d3bd;border-radius:6px;padding:3px 10px;font-size:12px;cursor:pointer}
+.ai-teach-exam + .ai-teach-fsbtn{margin-left:0}
+.ai-teach-fsbtn:hover{background:rgba(255,255,255,.08)}
+.ai-teach-side:fullscreen{width:100%;height:100%}
 .ai-teach-countdown{color:#ffe09a;font-weight:600}
 .ai-teach-board{flex:1;min-height:0;position:relative;margin:8px 10px 4px;border:8px solid #6f5230;border-radius:12px;background:#173024;box-shadow:0 8px 24px rgba(0,0,0,.45),inset 0 0 0 1px rgba(255,255,255,.05);overflow:hidden;display:flex}
 .ai-teach-canvas{position:relative;flex:1;min-height:0;overflow:hidden;display:flex;align-items:center;justify-content:center;background:#173024}
 .ai-teach-scaler{flex:none;width:1440px;height:900px;transform-origin:center center;position:relative}
 .ai-teach-scaler .tp-page{width:1440px;height:900px;font-size:29px;border-radius:0}
-.ai-teach-flowboard{position:relative;flex:1;min-height:0;overflow:hidden;background:#173024;cursor:grab;touch-action:none}
+.ai-teach-flowboard{position:relative;flex:1;min-height:0;overflow:hidden;background:#173024;cursor:grab;touch-action:none;user-select:none;-webkit-user-select:none}
 .ai-teach-flowboard:active{cursor:grabbing}
-.ai-teach-flowworld{position:absolute;left:0;top:0;transform-origin:0 0;will-change:transform}
+.ai-teach-flowboard img,.ai-teach-flowboard svg{-webkit-user-drag:none;user-select:none}
+.ai-teach-flowworld{position:absolute;left:0;top:0;transform-origin:0 0;will-change:transform;user-select:none;-webkit-user-select:none}
+.tb-block.has-crayon{position:relative}
+.tb-block.has-crayon::after{content:'🖍';position:absolute;left:-1.25em;top:-.3em;font-size:.8em;line-height:1;pointer-events:none;animation:tbCrayonFade 1s ease forwards}
+@keyframes tbCrayonFade{0%{opacity:0;transform:scale(.7)}20%{opacity:1;transform:none}70%{opacity:1}100%{opacity:0}}
 .ai-teach-flowworld .tp-page.tp-flow{font-size:29px;border-radius:0;width:max-content;height:auto}
 .ai-teach-flowbtns{position:absolute;right:10px;bottom:10px;display:flex;gap:6px;z-index:6}
 .ai-teach-flowbtns .ai-teach-btn{padding:4px 10px;font-size:12px}
@@ -2706,6 +2864,9 @@ window.__ModuleLoader__.load({
 .ai-teach-audio-clip{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);z-index:9;background:rgba(13,23,17,.97);border:1px solid rgba(160,220,180,.5);border-radius:14px;padding:14px 22px;text-align:center;box-shadow:0 16px 44px rgba(0,0,0,.55);font-family:system-ui,sans-serif}
 .ai-teach-audio-clip-title{font-size:14px;color:#eafff1}
 .ai-teach-audio-clip-hint{font-size:12px;color:#a9c6b8;margin-top:4px}
+.ai-teach-audio-clip-row{display:flex;align-items:center;gap:10px;margin-top:10px;justify-content:center;flex-wrap:wrap}
+.ai-teach-audio-range{width:220px;accent-color:#7fd0ff;cursor:pointer}
+.ai-teach-audio-time{font-size:12px;color:#cfe6d9;min-width:70px;text-align:left;font-variant-numeric:tabular-nums}
 .ai-teach-game{width:min(880px,100%);height:min(600px,100%);display:flex;flex-direction:column;gap:8px;background:rgba(13,23,17,.98);border:1px solid rgba(127,208,255,.45);border-radius:14px;padding:12px;box-shadow:0 16px 44px rgba(0,0,0,.55);font-family:system-ui,sans-serif}
 .ai-teach-game-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
 .ai-teach-game-title{font-size:13px;color:#dff1ff}
@@ -2757,19 +2918,26 @@ window.__ModuleLoader__.load({
     function installStyles() {
       const created = []
       const addLink = (id, href) => {
-        if (document.getElementById(id)) return
+        const old = document.getElementById(id)
+        if (old) {
+          if (old.getAttribute('href') === href) return
+          try { old.remove() } catch {}
+        }
         const el = document.createElement('link')
         el.id = id; el.rel = 'stylesheet'; el.href = href
         document.head.appendChild(el); created.push(el)
       }
       addLink('ai-teach-katex-css', ROUTE + '/assets/katex/katex.min.css')
-      addLink('ai-teach-board-css', ROUTE + '/board.css')
-      if (!document.getElementById('ai-teach-client-css')) {
-        const style = document.createElement('style')
+      // 加 ?v=<BUILD_TAG>：插件热重载后，页面里 <link> 已存在但样式是旧版 —— 换 URL 才会重新取最新 board.css
+      addLink('ai-teach-board-css', ROUTE + '/board.css?v=' + BUILD_TAG)
+      let style = document.getElementById('ai-teach-client-css')
+      if (!style) {
+        style = document.createElement('style')
         style.id = 'ai-teach-client-css'
-        style.textContent = CLIENT_CSS
-        document.head.appendChild(style); created.push(style)
+        document.head.appendChild(style)
+        created.push(style)
       }
+      if (style.textContent !== CLIENT_CSS) style.textContent = CLIENT_CSS
       return () => { for (const el of created) { try { el.remove() } catch {} } }
     }
 

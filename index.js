@@ -10,8 +10,10 @@
  *    confirmation, interruptions, edge-tts synthesis, STT transcription and PDF export.
  */
 import { randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { dirname, join, normalize, resolve as resolvePath, sep } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { createTeachProjection } from './lib/projection.js'
 import {
   PLUGIN_DIR, examInfo, newId, readJsonBody, sendJson, str, writeJsonAtomic,
@@ -33,6 +35,7 @@ import {
 } from './lib/prompt.js'
 import { readAttachmentBytes, readMediaBytes, saveMedia } from './lib/media.js'
 import { synthesize } from './lib/tts.js'
+import { zoomImage } from './lib/imageops.js'
 import { findChrome, measureDocument, printUrlToPdf, screenshotUrl } from './lib/chrome.js'
 
 export const name = 'ai-teach'
@@ -50,6 +53,46 @@ export async function apply(ctx) {
   const web = ctx.webServer
   const origin = () => {
     try { return web.getOrigin() } catch { return '' }
+  }
+
+  // --- 无头 Chrome 用的「本地 html 文件」------------------------------------------------
+  // DSH 0.3 起 web 路由要登录（cookie）→ 无头 Chrome 没 cookie，访问 /x-ai-teach/* 会 401。
+  // 所以截图/打印时改为：把要渲染的 HTML 写到本地临时文件，用 file:// URL 交给 Chrome；
+  // 同时把引用的 KaTeX css 内联（并设 base 让字体走本地文件）、把 media 图片转成 data URL。
+  const assetsDir = resolvePath(PLUGIN_DIR, 'assets')
+  let katexKit
+  function katexInline() {
+    if (katexKit) return katexKit
+    try {
+      const dir = join(assetsDir, 'katex')
+      const css = readFileSync(join(dir, 'katex.min.css'), 'utf8')
+      katexKit = { css, base: pathToFileURL(dir).href + '/' }
+    } catch { katexKit = { css: '', base: '' } }
+    return katexKit
+  }
+  function localizeHtml(rawHtml) {
+    let html = String(rawHtml ?? '')
+    const kit = katexInline()
+    if (kit.css) {
+      html = html.replace(/<link[^>]*x-ai-teach\/assets\/katex\/katex\.min\.css[^>]*>/g, `<base href="${kit.base}"><style>${kit.css}</style>`)
+    }
+    html = html.replace(/(src|href)="\/x-ai-teach\/media\/([A-Za-z0-9_-]{4,80})"/g, (m, attr, id) => {
+      try {
+        const e = readMediaBytes(id) || readAttachmentBytes(id)
+        if (!e) return m
+        return `${attr}="data:${e.mime};base64,${e.data.toString('base64')}"`
+      } catch { return m }
+    })
+    return html
+  }
+  function tempHtmlFile(html) {
+    const file = join(tmpdir(), `${newId('render')}.html`)
+    writeFileSync(file, localizeHtml(html), 'utf8')
+    return { file, url: pathToFileURL(file).href }
+  }
+  async function printHtmlToPdf(html) {
+    const t = tempHtmlFile(html)
+    try { return await printUrlToPdf(t.url) } finally { try { rmSync(t.file, { force: true }) } catch { /* ignore */ } }
   }
 
   // ---------------------------------------------------------------- helpers
@@ -107,6 +150,7 @@ export async function apply(ctx) {
 
   /** Queue one model-visible user message for the teacher agent. */
   function sendToTeacher(agent, text) {
+    try { stepGate.delete(String(agent.id)) } catch { /* ignore */ }
     return agent.followup(teacherUserMessage(text))
   }
 
@@ -119,10 +163,12 @@ export async function apply(ctx) {
   const CLASS_TOOLS_ALLOWED = new Set([
     'teach_step', 'teach_end_class', 'teach_progress', 'teach_homework', 'teach_check_homework_page',
     'teach_homework_grade', 'teach_view_submission', 'teach_done', 'teach_export_pack', 'teach_status',
-    'teach_load_pack', 'teach_note', 'ask_user_question',
+    'teach_load_pack', 'teach_note', 'teach_zoom_image', 'ask_user_question',
   ])
   /** Sessions where the student explicitly allowed other tools during class. */
   const classToolsUnlocked = new Set()
+  /** teach_step(hold:true) 之后：等学生（听完/继续/作答/提问/结束）才允许下一次 teach_step。 */
+  const stepGate = new Set()
 
   try {
     ctx.tools.guard((execution) => {
@@ -349,6 +395,7 @@ export async function apply(ctx) {
         title: { type: 'string', description: '本节标题' },
         subtitle: { type: 'string', description: '副标题（可选）' },
         board: { type: 'string', enum: ['flow', 'pages'], description: '讲题（mode 1）必须写 "flow"：无边黑板——pages 只有 1 页、内容不分页、自动分列；分页板书（新课）不用写' },
+        background: { type: 'string', description: '可选：黑板背景图（teach_background 返回的 media:<id>）——新课美化用，整节课所有页通用' },
         figure: {
           type: 'object',
           description: '可选：题目的原图（带数据标注的 SVG），放到没有图的页面时系统会把它钉在黑板一角，保证图始终可见',
@@ -362,7 +409,7 @@ export async function apply(ctx) {
             properties: {
               title: { type: 'string', description: '页标题' },
               role: { type: 'string', enum: ['intro', 'content', 'summary', 'notes'], description: '新课第 1 页写 intro（课前导入），最后一页写 summary（本课总结），课堂笔记页写 notes' },
-              blocks: { type: 'array', description: '板书块（heading/text/list/formula/svg/note/table/image/video/steps/quiz/game）' },
+              blocks: { type: 'array', description: '板书块（heading/text/list/formula/svg/note/table/image/video/steps/quiz/game/geo/break/section）；任何块可加 x/y 自由定位（讲题板块见 prompt）' },
               script: { type: 'string', description: '已废弃（现场讲课用 teach_step，不再播放 script）；可省略' },
             },
             required: ['title', 'blocks'],
@@ -387,6 +434,18 @@ export async function apply(ctx) {
       render: (_args, value) => [{ type: 'text', text: value.message }],
     },
     async execute(args, exec) {
+      // 模型有时把 pages 传成 JSON 字符串 / 漏 title —— 自动纠正，别让整个备课白跑（每次重试都烧 token）
+      if (args && typeof args.pages === 'string') {
+        try {
+          const parsed = JSON.parse(args.pages)
+          if (Array.isArray(parsed)) args = { ...args, pages: parsed }
+        } catch { /* 交给校验报错 */ }
+      }
+      if (args && (typeof args.title !== 'string' || args.title.trim() === '')) {
+        const t = Array.isArray(args.pages) && args.pages[0] && typeof args.pages[0].title === 'string' ? args.pages[0].title : ''
+        if (t.trim() !== '') args = { ...args, title: t.trim() }
+      }
+      try { if (exec.agent) stepGate.delete(String(exec.agent.id)) } catch { /* ignore */ }
       const stateBefore = exec.agent ? stateOfAgent(exec.agent) : undefined
       const check = validateLesson(args, { requireScript: false })
       if (check.errors.length > 0) {
@@ -560,16 +619,21 @@ export async function apply(ctx) {
             screenshotNote = '（老师已自行核对并确认，未截图）'
           } else {
             const base = origin()
-            if (!base) throw new Error('Host 未提供 Web 地址')
-            const url = `${base}${ROUTE_PREFIX}/render?token=${encodeURIComponent(renderToken)}&sessionId=${encodeURIComponent(agent.id)}&page=${pageIndex}`
-            if (lesson?.board === 'flow') {
-              // 无边黑板：先量出整块黑板（宽×全高），再按这个尺寸截图
-              const size = await measureDocument(url)
-              shotW = size.width
-              shotH = Math.min(size.height, 12000)
+            const flow = lesson?.board === 'flow'
+            const tmpHtml = tempHtmlFile(buildScreenshotDocument(renderPageHtml(page, pageIndex, pages.length, { flow, background: lesson?.background }), base, { flow }))
+            let png
+            try {
+              if (flow) {
+                // 无边黑板：先量出整块黑板（宽×全高），再按这个尺寸截图
+                const size = await measureDocument(tmpHtml.url)
+                shotW = size.width
+                shotH = Math.min(size.height, 12000)
+              }
+              const flowScale = flow && shotW > 3000 ? 3000 / shotW : 1
+              png = await screenshotUrl(tmpHtml.url, shotW, shotH, { scale: flowScale })
+            } finally {
+              try { rmSync(tmpHtml.file, { force: true }) } catch { /* ignore */ }
             }
-            const flowScale = lesson?.board === 'flow' && shotW > 3000 ? 3000 / shotW : 1
-            const png = await screenshotUrl(url, shotW, shotH, { scale: flowScale })
             // Persist a preview copy next to the lesson for the user.
             try {
               const dir = previewDir(cwd, state?.lesson?.courseId ?? 'course')
@@ -769,6 +833,146 @@ export async function apply(ctx) {
   })
 
   ctx.tools.register({
+    name: 'teach_background',
+    description: 'Generate a background image for the board with the public text-to-image service Pollinations (free, no key): builds '
+      + 'https://image.pollinations.ai/prompt/<prompt>?width=&height=&seed=&model=&nologo=true, downloads the picture into the classroom media store and returns '
+      + '`media:<id>`. Pass it to teach_prepare as `background: "media:<id>"` (applies to every page of the lesson, dimmed behind the text). For 新课 beautification only.',
+    parameters: {
+      type: 'object',
+      properties: {
+        prompt: { type: 'string', description: '画面描述——建议英文、具体（主题+场景+风格+色调，如 "a serene sunlit forest with tall trees and a misty path"）；不要要求画面里出现文字' },
+        width: { type: 'integer', description: '宽（默认 1024，256–1600）' },
+        height: { type: 'integer', description: '高（默认 1024，256–1600）' },
+        seed: { type: 'integer', description: '可选随机种子（固定它，微调提示词时构图基本不变）' },
+        model: { type: 'string', description: '可选模型（默认 flux，也可 turbo）' },
+      },
+      required: ['prompt'],
+    },
+    output: {
+      schema: {
+        type: 'object',
+        properties: {
+          ok: { type: 'boolean' },
+          mediaId: { type: 'string' },
+          src: { type: 'string' },
+          mime: { type: 'string' },
+          bytes: { type: 'integer' },
+          message: { type: 'string' },
+        },
+        required: ['ok', 'message'],
+      },
+      render: (_args, value) => [{ type: 'text', text: value.message }],
+    },
+    async execute(args) {
+      const prompt = str(args.prompt, 400).trim()
+      if (prompt === '') throw new Error('prompt 不能为空（写下画面描述）')
+      const clamp = (v, d) => { const n = Math.round(Number(v)); return Number.isFinite(n) && n > 0 ? Math.min(1600, Math.max(256, n)) : d }
+      const width = clamp(args.width, 1024)
+      const height = clamp(args.height, 1024)
+      const seed = Number.isInteger(Number(args.seed)) && Number(args.seed) >= 0 ? Number(args.seed) : Math.floor(Math.random() * 1000000000)
+      const model = str(args.model, 40).trim() || 'flux'
+      const url = `https://image.pollinations.ai/prompt/${encodeURIComponent(prompt)}?width=${width}&height=${height}&seed=${seed}&model=${encodeURIComponent(model)}&nologo=true`
+      let response
+      try {
+        response = await fetch(url, {
+          redirect: 'follow',
+          signal: AbortSignal.timeout(120000),
+          headers: { 'user-agent': 'Mozilla/5.0 (dsh-ai-teach background)' },
+        })
+      } catch (error) {
+        throw new Error(`文生图请求失败：${String(error?.message ?? error)}`)
+      }
+      if (response.status === 429) throw new Error('文生图接口限流（匿名约每 45 秒一张）：等 40–60 秒再试一次，别连续重试。')
+      if (!response.ok) throw new Error(`文生图失败：HTTP ${response.status}`)
+      const mime = String(response.headers.get('content-type') || '').split(';')[0].trim().toLowerCase()
+      if (!mime.startsWith('image/')) throw new Error(`文生图没返回图片（Content-Type: ${mime || '未知'}）`)
+      const bytes = Buffer.from(await response.arrayBuffer())
+      if (bytes.length === 0) throw new Error('文生图返回了空内容，请换个 prompt 再试')
+      if (bytes.length > 10 * 1024 * 1024) throw new Error('背景图太大（>10MB）：把 width/height 调小一点')
+      const saved = saveMedia(bytes, mime, `background-${seed}.png`)
+      return {
+        ok: true,
+        mediaId: saved.id,
+        src: saved.src,
+        mime,
+        bytes: saved.bytes,
+        message: `已生成背景图（${Math.round(saved.bytes / 1024)}KB，${mime}）：${saved.src}。`
+          + `写进 teach_prepare 的 background 字段（整节课所有页通用，会自动压暗垫在文字下面）：teach_prepare({ ..., background: "${saved.src}" })。`
+          + '同一节课最多生成 1–2 张背景；接口匿名限流约每 45 秒一张，被 429 就等一会儿。',
+      }
+    },
+  })
+
+  ctx.tools.register({
+    name: 'teach_zoom_image',
+    description: 'Crop and enlarge part of an image (a /teach attachment, a media:<id>, or a local file) with Pillow, and return the zoomed picture '
+      + '(shown to you as an image, also saved as media:<id>). Use this to read tiny numbers/labels on a diagram — do NOT write your own Python/PIL scripts. '
+      + 'At most 1–2 zooms per picture.',
+    parameters: {
+      type: 'object',
+      properties: {
+        source: { type: 'string', description: '图片来源：附件的 attachmentId（sha256:…）、media:<id>、或本地绝对路径' },
+        x: { type: 'integer', description: '裁剪区左上角 x（原图像素，默认 0）' },
+        y: { type: 'integer', description: '裁剪区左上角 y（原图像素，默认 0）' },
+        w: { type: 'integer', description: '裁剪区宽（原图像素；默认到右边缘）' },
+        h: { type: 'integer', description: '裁剪区高（原图像素；默认到底边缘）' },
+        scale: { type: 'number', description: '放大倍数（默认 2，1–6）' },
+      },
+      required: ['source'],
+    },
+    output: {
+      schema: {
+        type: 'object',
+        properties: {
+          ok: { type: 'boolean' },
+          src: { type: 'string' },
+          mediaId: { type: 'string' },
+          width: { type: 'integer' },
+          height: { type: 'integer' },
+          message: { type: 'string' },
+        },
+        required: ['ok', 'message'],
+      },
+      render: (_args, value) => {
+        const blocks = [{ type: 'text', text: value.message }]
+        if (value.image) blocks.push({ type: 'image', attachment: value.image })
+        return blocks
+      },
+    },
+    async execute(args) {
+      const zoomed = await zoomImage(args || {})
+      const { png, info } = zoomed
+      const saved = saveMedia(png, 'image/png', `zoom-${info.width}x${info.height}.png`)
+      let imageMeta
+      try {
+        const attachments = ctx.get('attachments')
+        if (attachments && typeof attachments.saveImage === 'function') {
+          const ref = await attachments.saveImage({ data: new Uint8Array(png), mediaType: 'image/png', name: `zoom-${info.width}x${info.height}.png` })
+          imageMeta = {
+            attachmentId: ref.attachmentId,
+            mediaType: ref.mediaType,
+            bytes: ref.bytes,
+            width: ref.width,
+            height: ref.height,
+            ...(ref.name === undefined ? {} : { name: ref.name }),
+          }
+        }
+      } catch { /* image preview is best effort */ }
+      const crop = Array.isArray(info.crop) ? info.crop.join(', ') : ''
+      return {
+        ok: true,
+        src: saved.src,
+        mediaId: saved.id,
+        width: info.width,
+        height: info.height,
+        ...(imageMeta ? { image: imageMeta } : {}),
+        message: `已放大图片：原图 ${info.sourceWidth}×${info.sourceHeight}，裁剪 [${crop}]，放大 ${info.scale}× → ${info.width}×${info.height}。`
+          + `放大图见下；要贴到黑板上：{"type":"image","src":"${saved.src}"}。`,
+      }
+    },
+  })
+
+  ctx.tools.register({
     name: 'teach_homework',
     description: 'Create the after-class homework for a lesson: A4-portrait question pages (题目 PDF) and answer/explanation pages (答案与解析 PDF, '
       + 'shown only after the student submits). Blocks use the same types as board pages (formulas, SVG charts). Returns which pages need a screenshot check.',
@@ -947,9 +1151,9 @@ export async function apply(ctx) {
       let screenshotNote = ''
       try {
         const base = origin()
-        if (!base) throw new Error('Host 未提供 Web 地址')
-        const url = `${base}${ROUTE_PREFIX}/homework-render?token=${encodeURIComponent(renderToken)}&sessionId=${encodeURIComponent(agent.id)}&part=${part}&page=${pageIndex}`
-        const png = await screenshotUrl(url, 1240, 1754)
+        const tmpHtml = tempHtmlFile(buildHomeworkScreenshotDocument(record, part, pageIndex, base))
+        let png
+        try { png = await screenshotUrl(tmpHtml.url, 1240, 1754) } finally { try { rmSync(tmpHtml.file, { force: true }) } catch { /* ignore */ } }
         try {
           const dir = homeworkPreviewDir(cwd, record.courseId)
           mkdirSync(dir, { recursive: true })
@@ -1121,6 +1325,7 @@ export async function apply(ctx) {
         pageIndex: { type: 'integer', description: '显示第几页（0 起始；默认当前页）' },
         shown: { type: 'integer', description: '只显示这一页的前几个 block（默认整页）' },
         hold: { type: 'boolean', description: 'true = 说完停下来，等学生点「继续」' },
+        reveal: { type: 'integer', description: '可选：讲题板块内逐块显示——reveal=N 表示 shown 指到的那个板块只显示前 N 个内块（不写 = 整个板块全显示）' },
         t: { type: 'number', description: '可选：把本页 geo 动态几何的动点推到 t（滑块值，例如 0.5）' },
       },
       required: ['say'],
@@ -1142,6 +1347,9 @@ export async function apply(ctx) {
     async execute(args, exec) {
       const agent = exec.agent
       if (!agent) throw new Error('teach_step 需要在一个会话中调用')
+      if (stepGate.has(String(agent.id))) {
+        throw new Error('⛔ 一次只能调用一个 teach_step：上一段（hold:true）还在等学生点「继续」/听完。**本轮请直接结束**（不要再调用任何工具、不要重试）——等系统转来「学生听完了这一段」或学生点「继续」后，再讲下一段。')
+      }
       const state = stateOfAgent(agent)
       const lesson = state?.lesson
       const pages = Array.isArray(lesson?.pages) ? lesson.pages : []
@@ -1164,18 +1372,30 @@ export async function apply(ctx) {
       if (shown < 1 || shown > Math.max(1, blocks.length)) {
         throw new Error(`shown 无效：第 ${pageIndex + 1} 页共 ${blocks.length} 个 block（1–${blocks.length}）`)
       }
+      let reveal
+      if (args.reveal !== undefined && args.reveal !== null) {
+        const target = blocks[shown - 1]
+        const innerCount = target && target.type === 'section' && Array.isArray(target.blocks) ? target.blocks.length : 0
+        if (innerCount === 0) throw new Error('reveal 只能用在讲题「板块」(section) 上：shown 要指向一个 section 块')
+        reveal = Number(args.reveal)
+        if (!Number.isInteger(reveal) || reveal < 0 || reveal > innerCount) {
+          throw new Error(`reveal 无效：第 ${shown} 个 block（板块）共 ${innerCount} 个内块（0–${innerCount}）`)
+        }
+      }
       try {
         const cwd = await cwdOf(exec)
         appendSay(cwd, lesson.courseId, lesson.lessonIndex ?? 1, {
           pageIndex, shown, say, hold: args.hold === true, at: new Date().toISOString(),
         })
       } catch { /* 讲稿记录失败不影响上课 */ }
+      // 一次只允许一个 teach_step：学生听完（live-next）/点继续/作答/提问后（sendToTeacher）才会解除
+      stepGate.add(String(agent.id))
       return {
         ok: true,
         seq: state.liveSeq + 1,
         pageIndex,
         shown,
-        message: `第 ${pageIndex + 1} 页 · 显示 ${shown}/${blocks.length} 个 block · 开始说这一段（约 ${say.length} 字）${args.hold === true ? '，说完停下来等学生' : ''}。学生听完/答完会自动回来。`,
+        message: `第 ${pageIndex + 1} 页 · 显示 ${shown}/${blocks.length} 个 block${reveal === undefined ? '' : ` · 板块内显示前 ${reveal} 块`} · 开始说这一段（约 ${say.length} 字）${args.hold === true ? '，说完停下来等学生' : ''}。**本轮到此结束**：不要再调用 teach_step（一次只能一个）——等「学生听完了这一段」/学生点「继续」的系统消息再讲下一段。`,
       }
     },
   })
@@ -1318,6 +1538,8 @@ export async function apply(ctx) {
       if (!state?.lesson) throw new Error('还没有备课：先 teach_prepare')
       const text = str(args?.text, 800).trim()
       if (text === '') throw new Error('teach_note 需要 text（这一条笔记的内容）')
+      // 笔记流程：teach_step(笔记页) → teach_note → teach_step(回原页) 允许连着来（写完笔记放开一次）
+      stepGate.delete(String(agent.id))
       const count = (Array.isArray(state.notes) ? state.notes.length : 0) + 1
       return {
         ok: true,
@@ -1847,8 +2069,7 @@ export async function apply(ctx) {
     if (missing.length > 0) {
       throw new Error(`老师还在检查作业排版（未检查：${missing.map(index => `第${index + 1}页`).join('、')}），请稍后再试`)
     }
-    const url = `${origin()}${ROUTE_PREFIX}/homework-print?token=${encodeURIComponent(renderToken)}&sessionId=${encodeURIComponent(agent.id)}&part=${part}`
-    const pdf = await printUrlToPdf(url)
+    const pdf = await printHtmlToPdf(buildHomeworkPrintDocument(record, part, { origin: origin() }))
     const dir = exportDir(cwd)
     const stamp = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 13)
     const label = part === 'answer' ? '答案与解析' : '题目'
@@ -2085,8 +2306,16 @@ export async function apply(ctx) {
     const cwd = await cwdOfAgent(agent)
     const settings = readSettings()
     const exam = examInfo(settings)
-    const url = `${origin()}${ROUTE_PREFIX}/print?token=${encodeURIComponent(renderToken)}&sessionId=${encodeURIComponent(agent.id)}`
-    const pdf = await printUrlToPdf(url)
+    const pdf = await printHtmlToPdf(buildPrintDocument(lesson, {
+      origin: origin(),
+      meta: {
+        examLabel: exam.label,
+        countdown: exam.countdown,
+        goals: settings.goals,
+        teacherName: settings.aiName || 'AI 老师',
+        exportedAt: new Date().toLocaleString('zh-CN'),
+      },
+    }))
     const dir = exportDir(cwd)
     const stamp = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 13)
     const name = `${str(lesson.courseId, 40) || 'course'}-lesson${lesson.lessonIndex ?? 1}-${stamp}.pdf`.replace(/[\\/:*?"<>|]/g, '_')
@@ -2109,8 +2338,13 @@ export async function apply(ctx) {
     const notes = Array.isArray(state.notes) ? state.notes : []
     if (notes.length === 0) throw new Error('这节课还没有笔记：先让老师用 teach_note 写几条')
     const cwd = await cwdOfAgent(agent)
-    const url = `${origin()}${ROUTE_PREFIX}/notes-print?token=${encodeURIComponent(renderToken)}&sessionId=${encodeURIComponent(agent.id)}`
-    const pdf = await printUrlToPdf(url)
+    const notesSettings = readSettings()
+    const pdf = await printHtmlToPdf(buildNotesPrintDocument(lesson, state.notes ?? [], {
+      origin: origin(),
+      teacherName: notesSettings.aiName || 'AI 老师',
+      exportedAt: new Date().toLocaleString('zh-CN'),
+      courseLabel: `${str(lesson.courseId, 40)} · 第 ${lesson.lessonIndex ?? 1} 节`,
+    }))
     const dir = exportDir(cwd)
     const stamp = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 13)
     const name = `${str(lesson.courseId, 40) || 'course'}-lesson${lesson.lessonIndex ?? 1}-notes-${stamp}.pdf`.replace(/[\\/:*?"<>|]/g, '_')
@@ -2303,7 +2537,7 @@ export async function apply(ctx) {
         const index = Number(url.searchParams.get('page'))
         if (!Number.isInteger(index) || index < 0 || index >= pages.length) { res.writeHead(404); res.end('page not found'); return }
         const flow = lesson?.board === 'flow'
-        const html = buildScreenshotDocument(renderPageHtml(pages[index], index, pages.length, { flow }), origin(), { flow })
+        const html = buildScreenshotDocument(renderPageHtml(pages[index], index, pages.length, { flow, background: lesson?.background }), origin(), { flow })
         res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' })
         res.end(html)
       } catch (error) {

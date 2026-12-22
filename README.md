@@ -4,24 +4,25 @@
 
 ## 安装
 
-**方式 A（推荐）· DSH 界面「添加插件」对话框**：设置 → 插件 → 添加插件 →
-- 「本地目录路径」填解压出来的 `dsh-ai-teach` 文件夹的**绝对路径**（如 `C:\Users\<你>\Documents\deepseek-harness\default-workspace\dsh-ai-teach`）；
-- 或「GitHub 仓库地址」填 `https://github.com/github-xiaoli/dsh-ai-teach`；
-- ⚠ 「npm 包名」`@local/dsh-ai-teach` **不行**（private 本地包，没发布到 npm）。
-- 点「安装」→ 列表里出现 `ai-teach` 且 enabled；不生效就在插件列表关一次再开（热重载），或退出重开 DSH。
+### 一句话安装（推荐）
 
-**方式 B · 让 AI 调 plugin_manager**：对 AI 说「用 plugin_manager 的 install_bundle 安装本地 bundle：<PLUGIN_DIR>」→ 等价 `plugin_manager { "action": "install_bundle", "target": "<PLUGIN_DIR>" }`；启用/热重载 `set_plugin { "target": "include:ai-teach", "enabled": false }` → `true`。
+在 DSH 的对话里发这句：
 
-**方式 C · 手工改 profile**：`%USERPROFILE%\.dsh\profiles\desktop\package.json` 的 `dependencies` 加 `"@local/dsh-ai-teach": "link:<正斜杠路径>"`、`dsh.profile.bundles` 里加 `"@local/dsh-ai-teach"` → 在该目录 `pnpm install` → 重开 DSH。
+> 帮我把 https://github.com/github-xiaoli/dsh-ai-teach 安装并正确配置
 
-**方式 D · 安装包**：解压 `dsh-ai-teach-v1.0.0-install.zip` → 得 `dsh-ai-teach/` 与 `安装教程.md` → 再按方式 A 的「本地目录路径」指到它。
+AI 会用 `plugin_manager` 装好并启用，并做必要配置（确认 `ai-teach` 已启用、`edge-tts`、Chrome/Edge 等）。
+（等价调用：`plugin_manager { "action": "install_bundle", "target": "https://github.com/github-xiaoli/dsh-ai-teach" }`）
 
-**装好之后的前置条件（缺一不可）**：
-- **Python + edge-tts**（语音讲课）：`python -m pip install -U edge-tts`；缺的话插件也会自动 `pip install` 到 `<DSH_HOME>/ai-teach/pydeps`。
-- **Chrome 或 Edge**（截图自检 + PDF 导出）：自动查找，或设 `AI_TEACH_CHROME`。
-- 语音提问（可选）：设置 → AI 讲课 → 「下载并准备语音识别模型」（约 240MB）。
+### 手动安装
 
-详细步骤（前置检查 / `verify.ps1` 自检 / 验收测试 / 故障排查）见 [`docs/安装教程.md`](./docs/安装教程.md)。许可证见 [`LICENSE.md`](./LICENSE.md)（中文版为准，[`LICENSE.en.md`](./LICENSE.en.md) 英文译文）。
+1. 打开 **设置 → 插件 → 添加插件**；
+2. 输入仓库地址：`https://github.com/github-xiaoli/dsh-ai-teach`；
+3. 点 **安装**，等插件列表里 `ai-teach` 变为已启用（没生效就关一次再开，或重开 DSH）。
+
+> ⚠ 「npm 包名」`@local/dsh-ai-teach` 不行（private 本地包，没发到 npm）；仓库地址需要本机有 `git`。
+
+**装好之后的前置条件**：Python + `edge-tts`（语音，缺了会自动装）；Chrome 或 Edge（截图自检 + PDF）；语音提问可选模型约 240MB（设置 → AI 讲课）。
+详细步骤见 [`docs/安装教程.md`](./docs/安装教程.md)，许可证见 [`LICENSE.md`](./LICENSE.md)（中文版为准，[`LICENSE.en.md`](./LICENSE.en.md) 英文译文）。
 
 ## 使用
 

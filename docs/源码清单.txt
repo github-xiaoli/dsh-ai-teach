@@ -1,5 +1,5 @@
 # dsh-ai-teach source manifest (relative path | bytes | sha256)
-# generated 2026-12-22 (LICENSE zh/en, circuit-textbook prompt + parts, manual TTS play/seek, even layout)
+# generated 2026-12-22 (AI one-line install + repo-URL install, license zh/en, circuit prompt, manual TTS)
 assets/geo-runtime.js | 29673 | 26315c97b373317ffefd49176c15cd6914a039eda1842d400b88ac85e130d54d
 assets/katex/fonts/KaTeX_AMS-Regular.woff2 | 28076 | 0cdd387c9590a1a9f9794560022dbb59654a7d86f187aa0c81495ad42d3a7308
 assets/katex/fonts/KaTeX_Caligraphic-Bold.woff2 | 6912 | de7701e42cf1f4cf0b766c03fb27977207eee2f4fd5d76fa82188406da43ea4c
@@ -45,4 +45,4 @@ LICENSE.md | 10788 | af055a1e8ed3a4616bc214111abb4b5ccf0906fd47c443b946fe4eeb85e
 locale/en.json | 1036 | 8f89e505c99b554e5bc0acf7c616999ccefb332a21f5f633df133d8d4c4ed430
 locale/zh.json | 830 | f82d06f6fa10cd67efe4ba1261e16cb3e476e6cf69bcd7d0a05b6829aef64f72
 package.json | 958 | 49651774a07171bec01403304714cc4089177e67307534e81d4c86c0bc4220ed
-README.md | 20608 | e4afd173a189523658c37e2c797cdb7aae2a66c8cfbe18ce1aa6ea4992a9dad9
+README.md | 19741 | 2bade8a24a68cf808ad50948effdeea10e0773382928d46eb9b02d3ffd398d83

@@ -1410,13 +1410,24 @@ window.__ModuleLoader__.load({
       const src = plainSpeech(text).replace(/\s+/g, ' ').trim()
       const chunks = []
       let buf = ''
-      for (const ch of src) {
+      const isDigit = (c) => c >= '0' && c <= '9'
+      for (let i = 0; i < src.length; i += 1) {
+        const ch = src[i]
         buf += ch
-        if (buf.length >= 26 && /[，。！？；：、,.!?;:…]/.test(ch)) { chunks.push(buf); buf = '' }
+        // 别在数字里的小数点 / 千分位逗号处断句（"2.5" 不能断成 "2." | "5"）
+        const numPunct = (ch === '.' || ch === ',') && isDigit(src[i - 1] || '') && isDigit(src[i + 1] || '')
+        if (!numPunct && buf.length >= 26 && /[，。！？；：、,.!?;:…]/.test(ch)) { chunks.push(buf); buf = '' }
         else if (buf.length >= 40) { chunks.push(buf); buf = '' }
       }
       if (buf.trim()) chunks.push(buf)
-      return chunks
+      // 兜底：若断点恰好落在数字中间（如 "2" | ".5"），把它合回来
+      const merged = []
+      for (const c of chunks) {
+        const prev = merged[merged.length - 1]
+        if (prev !== undefined && (/(?:\d[.,]|\d)$/.test(prev) && /^\d/.test(c))) merged[merged.length - 1] = prev + c
+        else merged.push(c)
+      }
+      return merged
     }
 
     function GamePanel(props) {
@@ -2618,6 +2629,8 @@ window.__ModuleLoader__.load({
       const [saving, setSaving] = React.useState(false)
       const [message, setMessage] = React.useState('')
       const [stt, setStt] = React.useState(null)
+      const [audition, setAudition] = React.useState('')
+      const auditionRef = React.useRef(null)
       const pollRef = React.useRef(null)
       const mountedRef = React.useRef(true)
 
@@ -2680,6 +2693,22 @@ window.__ModuleLoader__.load({
         else setMessage((result && result.message) || '取消失败')
       }
 
+      /** 试听当前音色/语速：合成「你好，我是你的AI老师」并播放。 */
+      async function auditionVoice() {
+        try {
+          setAudition('正在合成…')
+          if (auditionRef.current) { try { auditionRef.current.pause() } catch {} ; auditionRef.current = null }
+          const url = await getAudioUrl('你好，我是你的AI老师', form.voice, form.rate)
+          const a = new Audio(url)
+          auditionRef.current = a
+          a.onended = () => { if (mountedRef.current) setAudition('') }
+          await a.play()
+          if (mountedRef.current) setAudition('正在试听…（' + form.voice + ' / ' + form.rate + '）')
+        } catch (e) {
+          if (mountedRef.current) setAudition('试听失败：' + String((e && e.message) || e))
+        }
+      }
+
       if (!form) {
         return h('div', { className: 'ai-teach-set' },
           h('h2', null, 'AI 讲课'),
@@ -2716,6 +2745,9 @@ window.__ModuleLoader__.load({
           voices.map(v => h('option', { key: v.id, value: v.id }, `${v.name}（${v.id}）`)))),
         field('ai-teach-set-rate', '语速', h('select', { ...bind('rate') },
           rates.map(r => h('option', { key: r, value: r }, r === '+0%' ? '正常（+0%）' : r)))),
+        h('div', { className: 'ai-teach-set-actions' },
+          h('button', { className: 'ai-teach-set-btn secondary', type: 'button', onClick: auditionVoice }, '🔊 试听'),
+          h('span', { className: 'ai-teach-set-note' }, audition || '试听文本：「你好，我是你的AI老师」')),
         h('div', { className: 'ai-teach-set-actions' },
           h('button', { className: 'ai-teach-set-btn', onClick: save, disabled: saving }, saving ? '保存中…' : '保存设置'),
           message ? h('span', { className: message === '已保存' ? 'ai-teach-set-ok' : 'ai-teach-set-err' }, message) : null),

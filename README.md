@@ -2,6 +2,8 @@
 
 在对话输入框输入 `/teach 主题`，让 AI 老师先出题评估、再备课并在右侧栏黑板讲课的 DSH 插件。
 
+更新说明见 [CHANGELOG.md](./CHANGELOG.md)。
+
 ## 安装
 
 ### 一句话安装（推荐）
@@ -56,7 +58,7 @@ AI 会用 `plugin_manager` 装好并启用，并做必要配置（确认 `ai-tea
   - `<课程>-lesson<n>-讲稿-<时间>.md`（每页板书要点 + 现场说过的话）。
   - 工作区也留一份 `teach/courses/<cid>/lessons/<n>.pack.json`。**下次再讲**：`/teach`（同主题）→ 评估后老师 `teach_load_pack` 载入课件包 → `teach_prepare` 直接提交同一份 pages 再开讲（讲稿可作 `teach_step` 参考）。
   - 导出时把用到的 `media`（音频/图片/视频）一并拷到桌面 `<课程>-lesson<n>-资源-<时间>/`，课件包里记 `resources` 清单；`teach_load_pack` 载入时自动把资源恢复回素材库。
-- **音频块 + `teach_tts` 工具**：`teach_tts({segments:[{text, read?, voice?, rate?}], name?})`（也支持 `xml:"<seg voice=\"…\">显示文本</seg>"`）→ 多段、**每段可选音色**，合并成一个 mp3（课文朗读 / 分角色对话），返回 `media:<id>`；页面里用 `{"type":"audio","src":"media:<id>","caption":"课文朗读"}`，课堂里被 `shown` 显示到就**自动播放**，播完自动继续（该步 `hold:true` 则停下等「继续」）。`read` 是喂给 TTS 的读音文本（多音字用同音字，如「掌大」；也可写拼音 `shàng hǎi`——声调符号会被忽略），`text` 是显示原文。
+- **音频块 + `teach_tts` 工具**：`teach_tts({segments:[{text, read?, voice?, rate?}], name?})`（也支持 `xml:"<seg voice=\"…\">显示文本</seg>"`）→ 多段、**每段可选音色**，合并成一个 mp3（课文朗读 / 分角色对话），返回 `media:<id>`；页面里用 `{"type":"audio","src":"media:<id>","caption":"课文朗读"}`，课堂里被 `shown` 显示出来后，**学生自己点 ▶ 播放**（可 ⏸ 暂停 / 拖进度条 / 点「结束」），播完自动继续（该步 `hold:true` 则停下等「继续」）。`read` 是喂给 TTS 的读音文本（多音字用同音字，如「掌大」；也可写拼音 `shàng hǎi`——声调符号会被忽略），`text` 是显示原文。
 - **学科教学法（写进提示词，必须遵守）**：全局——编自己的（虚构）生活见闻把知识接进日常（带例子）+ 回扣学过的旧课；语文古诗文——先播朗读音频、提醒记拼音 → 出题 → 作者背景/文学常识/体裁 → 按意思分层（手法关键词、重点注释、该层大意（诗≤7字/文一句）、需背诵可停下等背、每层提理解题、古文加翻译）→ 中心主旨 → 随堂练习（可弹性）；数学——按课本知识点、按学生水平调深浅；英语——按课本设任务 + 课前合成课文朗读音频开场播一遍；理化——按课本讲但禁止照读，实验必须做成可操作 game、仪器逼真；其他学科参照课本；**没收到课本先问有没有电子版**；讲课口语不报页码、不用「下面，我们…」这类套话；作业排版省纸但够写。
 - **跨平台 + 自动装 edge-tts**：**优先用 DSH 自带的 Python**（`%DSH_HOME%\dsh-runtimes\*\dependencies\python\python.exe`，以及安装目录 `resources\runtime\*\dependencies\python`），再退到系统 `python` / `python3` / `py -3`（macOS/Linux 为 `python3` / `python`）；可用 `AI_TEACH_PYTHON` 指定。缺 `edge_tts` 时自动 `pip install --target <DSH_HOME>/ai-teach/pydeps edge-tts`（装到插件自己的目录，不动系统环境，无需管理员）；Chrome/Edge 候选项含 Windows / macOS / Linux 路径（也支持 `AI_TEACH_CHROME`）。
 
@@ -92,7 +94,7 @@ AI 会用 `plugin_manager` 装好并启用，并做必要配置（确认 `ai-tea
 - 考试名称 / 考试时间（黑板右上角显示 `考试名 · 时间 · 还有 N 天` 倒计时）
 - 学习目标
 - AI 怎么称呼你 / 你怎么称呼 AI
-- 讲课音色（edge-tts：晓晓、云希、晓伊、云健、云扬、晓北、晓妮、晓佳、晓臻、Aria）与语速
+- 讲课音色（edge-tts：晓晓、云希、晓伊、云健、云扬、晓北、晓妮、晓佳、晓臻、Aria）与语速（旁边有 🔊 试听，测试文本「你好，我是你的AI老师」）
 - 语音提问：下载并准备本机 SenseVoice 模型（首次约 240MB，可重试/取消）
 
 ## 数据位置

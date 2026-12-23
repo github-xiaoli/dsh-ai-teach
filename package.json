@@ -21,7 +21,8 @@
     "README.md",
     "LICENSE",
     "LICENSE.md",
-    "LICENSE.en.md"
+    "LICENSE.en.md",
+    "CHANGELOG.md"
   ],
   "dsh": {
     "bundle": {
@@ -36,5 +37,20 @@
       ]
     }
   },
-  "license": "SEE LICENSE IN LICENSE"
+  "license": "SEE LICENSE IN LICENSE",
+  "engines": {
+    "dsh": ">=0.2.2-rc.5"
+  },
+  "author": "github-xiaoli",
+  "homepage": "https://github.com/github-xiaoli/dsh-ai-teach#readme",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/github-xiaoli/dsh-ai-teach"
+  },
+  "keywords": [
+    "dsh-plugin",
+    "dsh-bundle",
+    "ai-teach",
+    "ai-tutor"
+  ]
 }

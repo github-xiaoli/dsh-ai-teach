@@ -176,6 +176,10 @@ export async function apply(ctx) {
         const agent = execution?.agent
         const name = execution?.name
         if (!agent || typeof name !== 'string') return undefined
+        // teach_step 之后这一轮必须结束：别抢着再调别的工具（尤其别在 hold:true 还在等学生时就 teach_end_class 下课）
+        if (stepGate.has(String(agent.id)) && name !== 'teach_step' && name !== 'teach_note') {
+          return { reason: `⛔ 上一段 teach_step 刚说完，还在等学生（「学生听完了这一段」/点「继续」）：本轮请直接结束，不要调用「${name}」。等学生回应后的下一轮再继续（下一段 teach_step；确认讲完了才 teach_end_class 下课）。` }
+        }
         if (CLASS_TOOLS_ALLOWED.has(name)) return undefined
         if (classToolsUnlocked.has(String(agent.id))) return undefined
         const state = stateOfAgent(agent)
@@ -435,12 +439,16 @@ export async function apply(ctx) {
     },
     async execute(args, exec) {
       // 模型有时把 pages 传成 JSON 字符串 / 漏 title —— 自动纠正，别让整个备课白跑（每次重试都烧 token）
+      let pagesStringError = ''
       if (args && typeof args.pages === 'string') {
         try {
           const parsed = JSON.parse(args.pages)
           if (Array.isArray(parsed)) args = { ...args, pages: parsed }
-        } catch { /* 交给校验报错 */ }
+        } catch {
+          pagesStringError = `你把 pages 写成了字符串，而且这段字符串不是合法 JSON（长度 ${args.pages.length}，多半是内容太长被截断了）。→ 直接把 pages 写成数组对象（不要是字符串）：teach_prepare({ ..., pages: [ { title, blocks: [...] } ] })。内容太多就精简：讲题 3–6 个板块、每块文字简短（≤120 字）。`
+        }
       }
+      if (pagesStringError) throw new Error('板书校验未通过：\n- ' + pagesStringError)
       if (args && (typeof args.title !== 'string' || args.title.trim() === '')) {
         const t = Array.isArray(args.pages) && args.pages[0] && typeof args.pages[0].title === 'string' ? args.pages[0].title : ''
         if (t.trim() !== '') args = { ...args, title: t.trim() }
@@ -1354,6 +1362,16 @@ export async function apply(ctx) {
       const lesson = state?.lesson
       const pages = Array.isArray(lesson?.pages) ? lesson.pages : []
       if (pages.length === 0) throw new Error('还没有课件：先调用 teach_prepare')
+      // 没截图检查完不许开讲：第一次 teach_step 之前，needsCheck 的页必须都已用 teach_check_page 查过（state.checked[i] === state.prepRevision）
+      if (Number(state.liveSeq) === 0) {
+        const need = []
+        for (let i = 0; i < pages.length; i += 1) { try { if (pageNeedsCheck(pages[i])) need.push(i) } catch { /* ignore */ } }
+        const doneChecked = state.checked || {}
+        const missing = need.filter(i => doneChecked[i] !== state.prepRevision)
+        if (missing.length > 0) {
+          throw new Error(`还没截图检查完，不能开始上课：第 ${missing.map(i => i + 1).join('、')} 页含公式/图表（needsCheck）。先调 teach_check_page({pageIndices:[${missing.join(', ')}]}) 看真实截图，逐项确认「图有没有错位（重叠 / 导线穿元件 / 文字压线 / 出界 / 标注压点）、公式有没有乱码、有没有溢出」——确认没问题才准 teach_step 开讲。`)
+        }
+      }
       const say = str(args.say, 4000)
       if (say === '') throw new Error('say 不能为空：写这一轮要讲的 150–400 字')
       const startedAt = Number(state.liveStartedAt) || 0
@@ -1442,7 +1460,7 @@ export async function apply(ctx) {
             properties: {
               text: { type: 'string', description: '这一段要念的原文（也用于记录/字幕）' },
               read: { type: 'string', description: '可选：喂给 TTS 的读音文本（多音字→同音字如「掌大」，或拼音 shàng hǎi）' },
-              voice: { type: 'string', description: '可选：这一段音色（zh-CN-XiaoxiaoNeural / zh-CN-YunxiNeural / zh-CN-YunjianNeural / zh-CN-XiaoyiNeural / en-US-AriaNeural …）' },
+              voice: { type: 'string', description: '可选：这一段音色。可用 id：zh-CN-XiaoxiaoNeural 晓晓 / zh-CN-XiaoyiNeural 晓伊 / zh-CN-YunxiNeural 云希 / zh-CN-YunjianNeural 云健 / zh-CN-YunyangNeural 云扬 / zh-CN-liaoning-XiaobeiNeural 晓北 / zh-CN-shaanxi-XiaoniNeural 晓妮 / zh-HK-HiuGaaiNeural 晓佳(粤) / zh-TW-HsiaoChenNeural 晓臻(台) / en-US-AriaNeural Aria；不在表里的会被忽略' },
               rate: { type: 'string', description: '可选：语速（-10% / +0% / +10%）' },
             },
             required: ['text'],

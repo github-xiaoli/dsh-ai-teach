@@ -1,5 +1,5 @@
 # dsh-ai-teach source manifest (relative path | bytes | sha256)
-# generated 2026-12-24 (prompt split rules/state + subject, teach_tasksheet, task submission, paper geo)
+# generated 2026-12-24 (prompt split rules/state + subject, teach_tasksheet, task submission, paper geo, prompt assertions)
 assets/geo-runtime.js | 29673 | 26315c97b373317ffefd49176c15cd6914a039eda1842d400b88ac85e130d54d
 assets/katex/fonts/KaTeX_AMS-Regular.woff2 | 28076 | 0cdd387c9590a1a9f9794560022dbb59654a7d86f187aa0c81495ad42d3a7308
 assets/katex/fonts/KaTeX_Caligraphic-Bold.woff2 | 6912 | de7701e42cf1f4cf0b766c03fb27977207eee2f4fd5d76fa82188406da43ea4c
@@ -47,3 +47,4 @@ locale/en.json | 1036 | 8f89e505c99b554e5bc0acf7c616999ccefb332a21f5f633df133d8d
 locale/zh.json | 830 | f82d06f6fa10cd67efe4ba1261e16cb3e476e6cf69bcd7d0a05b6829aef64f72
 package.json | 1312 | 5db975d2ce9906c846de0f3071d5f75e78c2276cbcaffbd1f008c73a5eb2d969
 README.md | 21281 | afbb730273757bb3d75b31bf05a0e6df4beb600d37aa15eb249462ce4e921953
+scripts/check-prompt-split.mjs | 3827 | 64a065633dd3562b3088a39c8d4903af5bbfc21b0de5fe021288a6b497460431

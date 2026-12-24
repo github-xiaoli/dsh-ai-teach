@@ -25,11 +25,11 @@ import {
   renderPageHtml, validateHomework, validateLesson,
 } from './lib/render.js'
 import {
-  courseDir, exportDir, homeworkFile, homeworkPreviewDir, lessonFile, listCourses, loadHomework,
-  previewDir, saveHomework, saveLesson, savePlan, updateProgress,
+  courseDir, exportDir, homeworkFile, homeworkPreviewDir, lessonFile, listCourses, loadHomework, loadTaskSheet,
+  previewDir, saveHomework, saveLesson, savePlan, saveTaskSheet, taskSheetFile, updateProgress,
 } from './lib/store.js'
 import {
-  askMessage, buildTeachPrompt, checkinNoMessage, describeAnswers, endClassMessage, gameScoreMessage,
+  askMessage, buildTeachPrompt, buildTeachRulesPrompt, buildTeachStatePrompt, checkinNoMessage, describeAnswers, endClassMessage, gameScoreMessage,
   homeworkSubmittedMessage, liveNextMessage, liveStartMessage, parseTeachInput, planConfirmMessage,
   planFeedbackMessage, prepFeedbackMessage, startMessage,
 } from './lib/prompt.js'
@@ -161,7 +161,7 @@ export async function apply(ctx) {
 
   // --- 上课期间的工具锁：开始讲课 → 作业布置完（teach_done）之间只允许教学流程工具 ---------
   const CLASS_TOOLS_ALLOWED = new Set([
-    'teach_step', 'teach_end_class', 'teach_progress', 'teach_homework', 'teach_check_homework_page',
+    'teach_step', 'teach_end_class', 'teach_progress', 'teach_tasksheet', 'teach_check_tasksheet_page', 'teach_view_task_submission', 'teach_homework', 'teach_check_homework_page',
     'teach_homework_grade', 'teach_view_submission', 'teach_done', 'teach_export_pack', 'teach_status',
     'teach_load_pack', 'teach_note', 'teach_zoom_image', 'ask_user_question',
   ])
@@ -247,9 +247,10 @@ export async function apply(ctx) {
     },
   })
 
-  // ---------------------------------------------------------------- system prompt section
+  // ---------------------------------------------------------------- system prompt sections
+  // 规则段（静态：按学科 / 模式按需拼接；同一节课文本不变 → DSH 只发一次）
   ctx.systemPrompt.section({
-    name: 'ai-teach:session',
+    name: 'ai-teach:rules',
     order: 420,
     text: (context) => {
       try {
@@ -257,7 +258,23 @@ export async function apply(ctx) {
         if (!agent) return ''
         const state = projection.stateOf(agent.session)
         if (!state || state.active !== true) return ''
-        return buildTeachPrompt(state, readSettings())
+        return buildTeachRulesPrompt(state, readSettings())
+      } catch {
+        return ''
+      }
+    },
+  })
+  // 状态段（动态：每步变 → 只重发这一小段）
+  ctx.systemPrompt.section({
+    name: 'ai-teach:state',
+    order: 421,
+    text: (context) => {
+      try {
+        const agent = context?.agent
+        if (!agent) return ''
+        const state = projection.stateOf(agent.session)
+        if (!state || state.active !== true) return ''
+        return buildTeachStatePrompt(state, readSettings())
       } catch {
         return ''
       }
@@ -396,6 +413,7 @@ export async function apply(ctx) {
       properties: {
         courseId: { type: 'string', description: '课程标识（与 teach_plan 一致；单题可写 single-problem）' },
         lessonIndex: { type: 'integer', description: '第几课（从 1 开始；单题写 1）' },
+        subject: { type: 'string', enum: ['语文', '数学', '英语', '物理', '化学', '生物', '其他'], description: '学科（新课先选学科后填）：决定发给模型的学科教学法与画图片段（物理/化学带电路图，数学带 geo，语文/英语带 TTS）' },
         title: { type: 'string', description: '本节标题' },
         subtitle: { type: 'string', description: '副标题（可选）' },
         board: { type: 'string', enum: ['flow', 'pages'], description: '讲题（mode 1）必须写 "flow"：无边黑板——pages 只有 1 页、内容不分页、自动分列；分页板书（新课）不用写' },
@@ -981,6 +999,219 @@ export async function apply(ctx) {
   })
 
   ctx.tools.register({
+    name: 'teach_tasksheet',
+    description: 'Create the learning task sheet (学习任务单) for this lesson: A4-portrait pages whose items are labelled 「任务1」「任务2」… . '
+      + 'Call it during preparation (after teach_prepare, before the student starts class). Blocks use the same types as board pages; geo/svg allowed. '
+      + 'Returns which pages need a screenshot check (teach_check_tasksheet_page).',
+    parameters: {
+      type: 'object',
+      properties: {
+        courseId: { type: 'string' },
+        lessonIndex: { type: 'integer' },
+        title: { type: 'string', description: '任务单标题，如「第 1 课 学习任务单：物质的量」' },
+        subtitle: { type: 'string' },
+        instructions: { type: 'string', description: '任务说明（可选）' },
+        tasks: {
+          type: 'array',
+          items: { type: 'string' },
+          description: '任务清单（每条一句话，如「听课文朗读音频」「完成课本第 3 页例 1」）——课堂上会同步显示在黑板任务页',
+        },
+        pages: {
+          type: 'array',
+          description: 'A4 任务单页面（每个任务的题号写「任务1」「任务2」… 在 blocks 里）',
+          items: {
+            type: 'object',
+            properties: { title: { type: 'string' }, blocks: { type: 'array', items: { type: 'object' } } },
+            required: ['blocks'],
+          },
+        },
+      },
+      required: ['title', 'pages'],
+    },
+    output: {
+      schema: {
+        type: 'object',
+        properties: {
+          ok: { type: 'boolean' },
+          courseId: { type: 'string' },
+          lessonIndex: { type: 'integer' },
+          pages: { type: 'integer' },
+          needsCheck: { type: 'array', items: { type: 'integer' } },
+          message: { type: 'string' },
+        },
+        required: ['ok', 'message'],
+      },
+      render: (_args, value) => [{ type: 'text', text: value.message }],
+    },
+    async execute(args, exec) {
+      const cwd = await cwdOf(exec)
+      const state = exec.agent ? stateOfAgent(exec.agent) : undefined
+      const lesson = state?.lesson
+      if (!lesson) throw new Error('还没有备课：先 teach_prepare，再出学习任务单')
+      const givenCourseId = typeof args.courseId === 'string' && args.courseId.trim() !== ''
+        ? args.courseId.trim()
+        : (lesson.courseId ?? state?.plan?.courseId ?? 'course')
+      const lessonIndex = Number(args.lessonIndex) > 0 ? Number(args.lessonIndex) : (Number(lesson.lessonIndex) || 1)
+      const check = validateLesson({ title: args.title || '学习任务单', pages: args.pages }, { requireScript: false })
+      if (check.errors.length > 0) {
+        throw new Error(`学习任务单格式有误：${check.errors.slice(0, 12).join('；')}`)
+      }
+      let flat = ''
+      try { flat = JSON.stringify(args.pages ?? []) } catch { flat = '' }
+      if (!/任务\s*1/.test(flat)) {
+        throw new Error('学习任务单里必须出现「任务1」字样：每个任务开头用 heading 或 text 写「任务1：…」「任务2：…」（不是 1. 2.）')
+      }
+      const courses = listCourses(cwd)
+      const found = courses.find(course => course.courseId === givenCourseId)
+      const exam = examInfo(readSettings())
+      const record = saveTaskSheet(cwd, {
+        courseId: givenCourseId,
+        lessonIndex,
+        title: args.title,
+        subtitle: args.subtitle,
+        instructions: args.instructions,
+        tasks: args.tasks,
+        pages: args.pages,
+      }, {
+        examLabel: exam.label,
+        courseTitle: found?.title || lesson.title || state?.plan?.title || '',
+      })
+      const needsCheck = homeworkNeedsCheck(record, 'question')
+      let message = `学习任务单《${record.title}》已保存：${record.pages.length} 页（A4 竖版 PDF），任务 ${record.tasks.length} 条。`
+      if (needsCheck.length === 0) {
+        message += '\n所有页面都不含公式/图形，无需截图自检。'
+      } else {
+        message += `\n需要逐页截图自检的页：${needsCheck.map(i => `第${i + 1}页`).join('、')}。`
+        message += '\n请调用 teach_check_tasksheet_page({pageIndex}) 逐页检查截图（pageIndex 0 起始）：公式有没有乱码、**图形有没有错位**（尤其自己画的 svg：重叠 / 穿线 / 压字 / 出界）、有没有超出一页（截图底部红条=溢出）。全部通过后才能告诉学生「学习任务单已生成，可以下载 / 开始上课」；发现问题就改 → 重新 teach_tasksheet → 重查。'
+      }
+      if (check.warnings.length > 0) message += `\n排版提醒：${check.warnings.slice(0, 10).join('；')}`
+      message += '\n别忘了：**黑板也要有任务页**（在 teach_prepare 的课件里留一页/一板块，写「完成任务1：…」「完成任务2：…」，与任务单一致）。'
+      return {
+        ok: true,
+        courseId: record.courseId,
+        lessonIndex: record.lessonIndex,
+        pages: record.pages.length,
+        needsCheck,
+        message,
+      }
+    },
+  })
+
+  ctx.tools.register({
+    name: 'teach_check_tasksheet_page',
+    description: 'Render one learning-task-sheet page exactly as the A4 PDF will show it (headless Chrome screenshot, 1240×1754) and return the PNG image plus layout notes. '
+      + 'Use it for every page that contains formulas or charts — confirm geo/svg figures are NOT misaligned before class starts.',
+    parameters: {
+      type: 'object',
+      properties: {
+        pageIndex: { type: 'integer', description: '页序号（0 起始）' },
+        confirm: { type: 'boolean', description: '可选：截图失败时老师已自行核对 → 传 true 直接记为已检查（不截图）' },
+      },
+      required: ['pageIndex'],
+    },
+    output: {
+      schema: {
+        type: 'object',
+        properties: {
+          ok: { type: 'boolean' },
+          pageIndex: { type: 'integer' },
+          notes: { type: 'array', items: { type: 'string' } },
+          message: { type: 'string' },
+          image: {
+            type: 'object',
+            properties: {
+              attachmentId: { type: 'string' },
+              mediaType: { type: 'string' },
+              bytes: { type: 'integer' },
+              width: { type: 'integer' },
+              height: { type: 'integer' },
+              name: { type: 'string' },
+            },
+            required: ['attachmentId', 'mediaType', 'bytes', 'width', 'height'],
+          },
+        },
+        required: ['ok', 'pageIndex', 'notes', 'message'],
+      },
+      render: (_args, value) => {
+        const blocks = [{ type: 'text', text: value.message }]
+        if (value.image) {
+          blocks.push({
+            type: 'image',
+            attachment: {
+              attachmentId: value.image.attachmentId,
+              mediaType: value.image.mediaType,
+              bytes: value.image.bytes,
+              width: value.image.width,
+              height: value.image.height,
+              ...(value.image.name === undefined ? {} : { name: value.image.name }),
+            },
+          })
+        }
+        return blocks
+      },
+    },
+    async execute(args, exec) {
+      const agent = exec.agent
+      if (!agent) throw new Error('teach_check_tasksheet_page 需要在一个会话中调用')
+      const state = stateOfAgent(agent)
+      const tsMeta = state?.taskSheet
+      if (!tsMeta) throw new Error('还没有学习任务单（先调用 teach_tasksheet）')
+      const cwd = await cwdOf(exec)
+      const record = loadTaskSheet(cwd, tsMeta.courseId, tsMeta.lessonIndex)
+      if (!record) throw new Error('找不到已保存的学习任务单文件，请重新调用 teach_tasksheet')
+      const list = Array.isArray(record.pages) ? record.pages : []
+      const pageIndex = Number(args.pageIndex)
+      if (!Number.isInteger(pageIndex) || pageIndex < 0 || pageIndex >= list.length) {
+        throw new Error(`pageIndex 无效：学习任务单共 ${list.length} 页（0–${Math.max(0, list.length - 1)}）`)
+      }
+      const notes = []
+      const pageCheck = validateLesson({ title: '任务单', pages: [list[pageIndex]] }, { requireScript: false })
+      const relabel = (line) => line.replace('第 1 页', `第 ${pageIndex + 1} 页`)
+      notes.push(...pageCheck.errors.map(relabel), ...pageCheck.warnings.map(relabel))
+      if (pageNeedsCheck(list[pageIndex])) notes.push('本页含公式/图表：请重点核对公式符号、上下标与图形（尤其 svg 是否错位：重叠/穿线/压字/出界）。')
+
+      let imageMeta
+      let screenshotNote = ''
+      if (args.confirm === true) {
+        screenshotNote = '（老师已自行确认，未截图）'
+      } else {
+        try {
+          const base = origin()
+          const tmpHtml = tempHtmlFile(buildHomeworkScreenshotDocument(record, 'question', pageIndex, base))
+          let png
+          try { png = await screenshotUrl(tmpHtml.url, 1240, 1754) } finally { try { rmSync(tmpHtml.file, { force: true }) } catch { /* ignore */ } }
+          try {
+            const dir = homeworkPreviewDir(cwd, record.courseId)
+            mkdirSync(dir, { recursive: true })
+            writeFileSync(join(dir, `lesson-${record.lessonIndex}-tasksheet-page-${pageIndex + 1}.png`), png)
+          } catch { /* preview copy is best effort */ }
+          const attachments = ctx.get('attachments')
+          if (attachments && typeof attachments.saveImage === 'function') {
+            const ref = await attachments.saveImage({ data: new Uint8Array(png), mediaType: 'image/png', name: `tasksheet-page-${pageIndex + 1}.png` })
+            imageMeta = {
+              attachmentId: ref.attachmentId,
+              mediaType: ref.mediaType,
+              bytes: ref.bytes,
+              width: ref.width,
+              height: ref.height,
+              ...(ref.name === undefined ? {} : { name: ref.name }),
+            }
+          } else {
+            screenshotNote = '（当前未挂载附件服务，截图未随工具结果返回）'
+          }
+        } catch (error) {
+          notes.push(`截图失败：${String(error?.message ?? error)}`)
+        }
+      }
+
+      let message = `学习任务单 第 ${pageIndex + 1} 页渲染截图${imageMeta ? '如下' : '获取失败'}（A4 竖版 1240×1754）。${screenshotNote}`
+      if (notes.length > 0) message += `\n版面提示：${notes.join('；')}`
+      message += '\n请对照截图确认：公式是否乱码/缺字、**图形有没有错位**（尤其 svg：元件/线/字有没有重叠、穿线、出界）、文字有没有溢出一页（截图底部红条=溢出）。OK 后继续检查下一页；全查完才能让学生开始上课；有问题就修改后重新调用 teach_tasksheet。'
+      return { ok: true, pageIndex, notes, message, ...(imageMeta ? { image: imageMeta } : {}) }
+    },
+  })
+
+  ctx.tools.register({
     name: 'teach_homework',
     description: 'Create the after-class homework for a lesson: A4-portrait question pages (题目 PDF) and answer/explanation pages (答案与解析 PDF, '
       + 'shown only after the student submits). Blocks use the same types as board pages (formulas, SVG charts). Returns which pages need a screenshot check.',
@@ -1267,6 +1498,77 @@ export async function apply(ctx) {
   })
 
   ctx.tools.register({
+    name: 'teach_view_task_submission',
+    description: 'View what the student submitted for a classroom task (学习任务单): the text answer and the photos. '
+      + 'Call it right after a 【学生提交了任务N】 message when you need to look at the photos before commenting.',
+    parameters: { type: 'object', properties: {} },
+    output: {
+      schema: {
+        type: 'object',
+        properties: {
+          ok: { type: 'boolean' },
+          message: { type: 'string' },
+          text: { type: 'string' },
+          images: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                attachmentId: { type: 'string' },
+                mediaType: { type: 'string' },
+                bytes: { type: 'integer' },
+                width: { type: 'integer' },
+                height: { type: 'integer' },
+                name: { type: 'string' },
+              },
+              required: ['attachmentId', 'mediaType', 'bytes'],
+            },
+          },
+        },
+        required: ['ok', 'message'],
+      },
+      render: (_args, value) => {
+        const blocks = [{ type: 'text', text: value.message }]
+        if (value.text) blocks.push({ type: 'text', text: `学生写的任务答案：\n${value.text}` })
+        for (const image of value.images || []) {
+          blocks.push({
+            type: 'image',
+            attachment: {
+              attachmentId: image.attachmentId,
+              mediaType: image.mediaType,
+              bytes: image.bytes,
+              ...(image.width === undefined ? {} : { width: image.width }),
+              ...(image.height === undefined ? {} : { height: image.height }),
+              ...(image.name === undefined ? {} : { name: image.name }),
+            },
+          })
+        }
+        return blocks
+      },
+    },
+    async execute(_args, exec) {
+      const agent = exec.agent
+      if (!agent) throw new Error('teach_view_task_submission 需要在一个会话中调用')
+      const state = stateOfAgent(agent)
+      const ts = state?.taskSheet
+      if (!ts) return { ok: true, message: '当前没有学习任务单。', text: '', images: [] }
+      let list = pendingTaskSubmissions.get(agent.id) || []
+      if (list.length === 0) {
+        const cwd = await cwdOf(exec)
+        const record = loadTaskSheet(cwd, ts.courseId, ts.lessonIndex)
+        const subs = Array.isArray(record?.submissions) ? record.submissions : []
+        list = subs.slice(-3)
+      }
+      const latest = list[list.length - 1]
+      if (!latest) return { ok: true, message: '当前没有学生提交的任务（学生还没提交）。', text: '', images: [] }
+      const images = Array.isArray(latest.images) ? latest.images : []
+      const text = String(latest.text ?? '')
+      const message = `学生提交了任务${latest.task}：${images.length} 张照片${text ? ' + 文字答案' : ''}。${images.length > 0 ? '照片如下。' : ''}请点评（对 / 错、正确思路），然后继续上课。`
+      return { ok: true, message, text, images }
+    },
+  })
+
+  ctx.tools.register({
     name: 'teach_homework_grade',
     description: 'Save the grading result of the submitted homework (per-question verdict + short comment, overall summary; no scores).',
     parameters: {
@@ -1370,6 +1672,14 @@ export async function apply(ctx) {
         const missing = need.filter(i => doneChecked[i] !== state.prepRevision)
         if (missing.length > 0) {
           throw new Error(`还没截图检查完，不能开始上课：第 ${missing.map(i => i + 1).join('、')} 页含公式/图表（needsCheck）。先调 teach_check_page({pageIndices:[${missing.join(', ')}]}) 看真实截图，逐项确认「图有没有错位（重叠 / 导线穿元件 / 文字压线 / 出界 / 标注压点）、公式有没有乱码、有没有溢出」——确认没问题才准 teach_step 开讲。`)
+        }
+      }
+      if (Number(state.liveSeq) === 0 && state.taskSheet) {
+        const tsNeed = Array.isArray(state.taskSheet.needsCheck) ? state.taskSheet.needsCheck : []
+        const tsChecked = state.taskSheetChecked || {}
+        const tsMissing = tsNeed.filter(i => tsChecked[i] !== state.taskSheetRevision)
+        if (tsMissing.length > 0) {
+          throw new Error(`学习任务单还没截图检查完，不能开始上课：第 ${tsMissing.map(i => i + 1).join('、')} 页。先调 teach_check_tasksheet_page({pageIndex: ${tsMissing[0]}}) 看截图，确认「图形有没有错位（尤其 svg）、公式有没有乱码、有没有出界」——查完才准 teach_step 开讲。`)
         }
       }
       const say = str(args.say, 4000)
@@ -2096,6 +2406,108 @@ export async function apply(ctx) {
     writeFileSync(file, pdf)
     return { path: file, name, message: `已导出 PDF：${file}` }
   })
+
+  // --- learning task sheet (学习任务单) --------------------------------------
+  postRoute('tasksheet-state', async (body) => {
+    const agent = agentOf(body.sessionId)
+    if (!agent) throw new Error('会话不在运行')
+    const state = stateOfAgent(agent)
+    const ts = state?.taskSheet
+    if (!ts) return { taskSheet: null }
+    const cwd = await cwdOfAgent(agent)
+    const record = loadTaskSheet(cwd, ts.courseId, ts.lessonIndex)
+    return {
+      taskSheet: {
+        title: record?.title ?? ts.title,
+        tasks: ts.tasks ?? [],
+        pages: ts.pages ?? 0,
+        submissions: (record?.submissions ?? []).map(s => ({
+          task: s.task, at: s.at ?? '',
+          text: String(s.text ?? '').slice(0, 2000),
+          imageCount: Array.isArray(s.images) ? s.images.length : 0,
+        })),
+      },
+    }
+  })
+
+  postRoute('tasksheet-pdf', async (body) => {
+    const agent = agentOf(body.sessionId)
+    if (!agent) throw new Error('会话不在运行')
+    const state = stateOfAgent(agent)
+    const ts = state?.taskSheet
+    if (!ts) throw new Error('当前没有学习任务单')
+    const cwd = await cwdOfAgent(agent)
+    const record = loadTaskSheet(cwd, ts.courseId, ts.lessonIndex)
+    if (!record) throw new Error('学习任务单文件不存在')
+    const checked = state.taskSheetChecked ?? {}
+    const need = ts.needsCheck ?? []
+    const missing = need.filter(index => checked[index] !== state.taskSheetRevision)
+    if (missing.length > 0) {
+      throw new Error(`老师还在检查学习任务单排版（未检查：${missing.map(index => `第${index + 1}页`).join('、')}），请稍后再试`)
+    }
+    const pdf = await printHtmlToPdf(buildHomeworkPrintDocument(record, 'question', { origin: origin() }))
+    const dir = exportDir(cwd)
+    const stamp = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 13)
+    const name = `${str(record.courseId, 40) || 'course'}-lesson${record.lessonIndex}-tasksheet-${stamp}.pdf`.replace(/[\\/:*?"<>|]/g, '_')
+    const file = join(dir, name)
+    writeFileSync(file, pdf)
+    return { path: file, name, message: `已导出学习任务单 PDF：${file}` }
+  })
+
+  postRoute('tasksheet-submit', async (body) => {
+    const agent = agentOf(body.sessionId)
+    if (!agent) throw new Error('会话不在运行')
+    const state = stateOfAgent(agent)
+    const ts = state?.taskSheet
+    if (!ts) throw new Error('当前没有学习任务单')
+    const cwd = await cwdOfAgent(agent)
+    const record = loadTaskSheet(cwd, ts.courseId, ts.lessonIndex)
+    if (!record) throw new Error('学习任务单文件不存在，请让老师重新生成')
+    const taskNo = Math.max(1, Math.min(99, Math.floor(Number(body.task) || 0) || 1))
+    const text = str(body.text, 8000)
+    const images = Array.isArray(body.images) ? body.images.slice(0, 12) : []
+    const refs = []
+    if (images.length > 0) {
+      const attachments = ctx.get('attachments')
+      if (!attachments || typeof attachments.saveImage !== 'function') throw new Error('当前无法保存图片，请改用文字或语音')
+      for (const raw of images) {
+        const value = String(raw ?? '')
+        const match = /^data:(image\/(?:png|jpeg|jpg|webp|gif));base64,([A-Za-z0-9+/=\s]+)$/i.exec(value)
+        const hinted = match ? match[1].toLowerCase().replace('image/jpg', 'image/jpeg') : ''
+        const mediaType = ['image/png', 'image/jpeg', 'image/webp', 'image/gif'].includes(hinted) ? hinted : 'image/png'
+        const base64 = (match ? match[2] : value).replace(/\s+/g, '')
+        let bytes
+        try { bytes = Buffer.from(base64, 'base64') } catch { continue }
+        if (bytes.length === 0) continue
+        if (bytes.length > 8 * 1024 * 1024) throw new Error('单张任务照片太大（最多 8MB）')
+        const ref = await attachments.saveImage({ data: new Uint8Array(bytes), mediaType, name: `tasksheet-task${taskNo}-photo-${refs.length + 1}.png` })
+        refs.push({
+          attachmentId: ref.attachmentId,
+          mediaType: ref.mediaType,
+          bytes: ref.bytes,
+          width: ref.width,
+          height: ref.height,
+          ...(ref.name === undefined ? {} : { name: ref.name }),
+        })
+      }
+    }
+    if (refs.length === 0 && text.trim() === '') throw new Error('请写出答案 / 上传照片 / 用语音说答案')
+    const at = new Date().toISOString()
+    const submissions = Array.isArray(record.submissions) ? record.submissions : []
+    const entry = { task: taskNo, at, text, images: refs }
+    submissions.push(entry)
+    record.submissions = submissions.slice(-80)
+    record.updatedAt = at
+    writeJsonAtomic(taskSheetFile(cwd, record.courseId, record.lessonIndex), record)
+    const pending = pendingTaskSubmissions.get(agent.id) || []
+    pending.push(entry)
+    pendingTaskSubmissions.set(agent.id, pending.slice(-20))
+    const parts = []
+    if (text.trim() !== '') parts.push(`文字：${text.trim().slice(0, 600)}`)
+    if (refs.length > 0) parts.push(`照片 ${refs.length} 张`)
+    await sendToTeacher(agent, `【学生提交了任务${taskNo}】${parts.join('；')}。\n请点评这份回答（对/错、怎么改），然后接着讲。若要查看学生上传的照片，调用 teach_view_task_submission。`)
+    return { message: '任务已提交，老师正在看…', submittedAt: at, imageCount: refs.length }
+  }, { maxBytes: 60 * 1024 * 1024 })
 
   postRoute('settings-get', () => settingsPayload())
 

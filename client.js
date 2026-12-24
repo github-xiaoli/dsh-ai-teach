@@ -1464,6 +1464,171 @@ window.__ModuleLoader__.load({
         h('iframe', { className: 'ai-teach-game-frame', title: 'game', sandbox: 'allow-scripts', ref: frameRef, srcDoc }))
     }
 
+    // ------------------------------------------------------ learning task sheet panel
+    function TaskSheetPanel(props) {
+      const { sid, teach, onToast, onClose } = props
+      const ts = teach.taskSheet || {}
+      const tasks = Array.isArray(ts.tasks) ? ts.tasks : []
+      const taskCount = Math.max(1, tasks.length)
+      const [taskNo, setTaskNo] = React.useState(1)
+      const [text, setText] = React.useState('')
+      const [files, setFiles] = React.useState([])
+      const [busy, setBusy] = React.useState('')
+      const [error, setError] = React.useState('')
+      const [notice, setNotice] = React.useState('')
+      const [sheetState, setSheetState] = React.useState(null)
+      const [recState, setRecState] = React.useState('idle')
+      const [recSeconds, setRecSeconds] = React.useState(0)
+      const recStateRef = React.useRef('idle')
+      const recTimerRef = React.useRef(null)
+      const recorderRef = React.useRef(null)
+
+      async function refresh() {
+        try {
+          const r = await api('tasksheet-state', { sessionId: sid })
+          if (r && r.ok) setSheetState(r.taskSheet || null)
+        } catch {}
+      }
+      React.useEffect(() => { refresh() }, [teach.taskSheetRevision])
+
+      async function download() {
+        setBusy('pdf'); setError('')
+        try {
+          const r = await api('tasksheet-pdf', { sessionId: sid })
+          if (r.ok) onToast('已导出学习任务单 PDF：' + r.path)
+          else setError(r.message || '导出失败')
+        } catch (e) { setError(String(e.message || e)) }
+        finally { setBusy('') }
+      }
+
+      function pickFiles(event) {
+        const list = Array.from((event.target && event.target.files) || [])
+        if (list.length === 0) return
+        setFiles(prev => [...prev, ...list].slice(0, 9))
+        if (event.target) event.target.value = ''
+      }
+
+      function readFile(file) {
+        return new Promise((resolve, reject) => {
+          const reader = new FileReader()
+          reader.onload = () => resolve(String(reader.result || ''))
+          reader.onerror = () => reject(new Error('读取图片失败'))
+          reader.readAsDataURL(file)
+        })
+      }
+
+      async function submit() {
+        if (busy) return
+        setError(''); setBusy('submit'); setNotice('')
+        try {
+          const images = []
+          for (const file of files) {
+            if (file.size > 8 * 1024 * 1024) throw new Error(`图片 ${file.name} 超过 8MB，请压缩后再上传`)
+            images.push(await readFile(file))
+          }
+          if (images.length === 0 && text.trim() === '') throw new Error('请写出答案，或用语音 / 拍照')
+          const r = await api('tasksheet-submit', { sessionId: sid, task: taskNo, text, images })
+          if (r.ok) {
+            setNotice(`任务${taskNo} 已提交，老师正在看…`)
+            setText(''); setFiles([])
+            await refresh()
+          } else setError(r.message || '提交失败')
+        } catch (e) { setError(String(e.message || e)) }
+        finally { setBusy('') }
+      }
+
+      async function stopRecording() {
+        if (recTimerRef.current) { clearInterval(recTimerRef.current); recTimerRef.current = null }
+        if (recStateRef.current !== 'recording') return
+        setRecState('transcribing')
+        try {
+          const bytes = recorderRef.current ? await recorderRef.current.stop() : null
+          recorderRef.current = null
+          if (!bytes) { setError('没有录到声音'); return }
+          const result = await api('stt', { audio: bytesToBase64(bytes), language: 'zh' })
+          if (result.ok && result.text) setText(prev => (prev ? prev + ' ' : '') + result.text)
+          else setError(result.message || '语音识别失败')
+        } catch (e) { setError(String(e.message || e)) }
+        finally { setRecSeconds(0); setRecState('idle'); recStateRef.current = 'idle' }
+      }
+
+      async function toggleMic() {
+        if (recStateRef.current === 'starting' || recStateRef.current === 'transcribing') return
+        if (recStateRef.current === 'recording') { await stopRecording(); return }
+        setRecState('starting')
+        try {
+          const info = await api('stt-status', {})
+          if (!info.available) { setError(info.message || '语音识别不可用'); return }
+          if (!info.ready) { setError(info.message || '语音识别模型尚未就绪，请到设置页准备模型'); return }
+          const recorder = createRecorder()
+          await recorder.start()
+          recorderRef.current = recorder
+          setError('')
+          setRecSeconds(0)
+          setRecState('recording')
+          recStateRef.current = 'recording'
+          recTimerRef.current = setInterval(() => {
+            setRecSeconds(prev => {
+              const next = prev + 1
+              if (next >= 60) {
+                if (recTimerRef.current) { clearInterval(recTimerRef.current); recTimerRef.current = null }
+                void stopRecording()
+              }
+              return next
+            })
+          }, 1000)
+        } catch (e) {
+          setError('无法使用麦克风：' + String(e.message || e))
+        } finally {
+          if (recStateRef.current !== 'recording') setRecState('idle')
+        }
+      }
+
+      const subs = (sheetState && Array.isArray(sheetState.submissions)) ? sheetState.submissions : []
+      const doneCount = (no) => subs.filter(s => Number(s.task) === no).length
+
+      return h('div', {
+        style: {
+          position: 'absolute', right: '10px', bottom: '52px', zIndex: 30, width: '360px', maxWidth: '92%',
+          maxHeight: '70%', overflowY: 'auto', background: 'rgba(20,26,22,.96)', border: '1px solid rgba(243,239,221,.25)',
+          borderRadius: '10px', padding: '10px', color: '#e8e2cc', fontSize: '13px',
+        },
+      },
+        h('div', { style: { display: 'flex', alignItems: 'center', gap: '6px', marginBottom: '6px' } },
+          h('span', { style: { fontWeight: 700, flex: 1 } }, '📋 学习任务单' + (ts.title ? '：' + ts.title : '')),
+          h('button', { className: 'ai-teach-btn', onClick: download, disabled: busy === 'pdf' }, busy === 'pdf' ? '生成中…' : '⬇ 下载 PDF'),
+          h('button', { className: 'ai-teach-btn ghost', onClick: onClose }, '关闭')),
+        h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: '4px', marginBottom: '6px' } },
+          Array.from({ length: taskCount }, (_, i) => i + 1).map((no) =>
+            h('button', {
+              key: 'task' + no,
+              className: 'ai-teach-btn' + (taskNo === no ? ' primary' : ''),
+              onClick: () => setTaskNo(no),
+            }, `任务${no}${doneCount(no) ? ' ✓' : ''}`))),
+        tasks.length > 0 ? h('div', { style: { marginBottom: '6px', opacity: 0.85 } }, String(tasks[taskNo - 1] || '')) : null,
+        h('textarea', {
+          value: text, placeholder: `任务${taskNo} 的答案：打字 / 🎙 语音 / 📷 拍照`,
+          onChange: (e) => setText(e.target.value),
+          style: { width: '100%', minHeight: '70px', boxSizing: 'border-box', background: 'rgba(255,255,255,.06)', color: '#f3efdd', border: '1px solid rgba(243,239,221,.25)', borderRadius: '8px', padding: '6px' },
+        }),
+        h('div', { style: { display: 'flex', gap: '6px', marginTop: '6px', flexWrap: 'wrap' } },
+          h('label', { className: 'ai-teach-btn', style: { cursor: 'pointer' } },
+            '📷 照片',
+            h('input', { type: 'file', accept: 'image/*', multiple: true, style: { display: 'none' }, onChange: pickFiles })),
+          h('button', {
+            className: 'ai-teach-btn' + (recState === 'recording' ? ' primary' : ''),
+            onClick: toggleMic,
+            disabled: recState === 'starting' || recState === 'transcribing',
+          }, recState === 'recording' ? `🎙 录音 ${recSeconds}s · 点击结束` : recState === 'starting' ? '准备录音…' : recState === 'transcribing' ? '识别中…' : '🎙 语音'),
+          h('button', { className: 'ai-teach-btn primary', onClick: submit, disabled: busy === 'submit' || (!text.trim() && files.length === 0) },
+            busy === 'submit' ? '提交中…' : `提交任务${taskNo}`)),
+        files.length > 0 ? h('div', { style: { marginTop: '4px', opacity: 0.8 } }, `已选 ${files.length} 张照片`) : null,
+        error ? h('div', { className: 'ai-teach-err' }, error) : null,
+        notice ? h('div', { style: { marginTop: '4px', color: '#9fe0a0' } }, notice) : null,
+        subs.length > 0 ? h('div', { style: { marginTop: '6px', opacity: 0.8 } },
+          '已提交：' + subs.slice(-4).map(s => `任务${s.task}${s.imageCount ? '(' + s.imageCount + '张)' : ''}`).join('、')) : null)
+    }
+
     function LivePlayer(props) {
       const { sid, teach, board, settingsInfo, onToast } = props
       const lesson = teach.lesson || {}
@@ -1496,6 +1661,7 @@ window.__ModuleLoader__.load({
       const [busy, setBusy] = React.useState('')
       const [toolsUnlocked, setToolsUnlocked] = React.useState(false)
       const [paused, setPaused] = React.useState(false)
+      const [showTask, setShowTask] = React.useState(false)
 
       const stageRef = React.useRef(null)
       const audioRef = React.useRef(null)
@@ -2199,9 +2365,11 @@ window.__ModuleLoader__.load({
             className: 'ai-teach-btn', onClick: toggleTools,
             title: '上课期间默认只允许教学工具（teach_step 等）；点此放行其他工具（运行命令 / 上网 / 读写文件）',
           }, toolsUnlocked ? '🔓 已允许其他工具' : '🔒 只允许教学工具'),
+          h('button', { className: 'ai-teach-btn', onClick: () => setShowTask(v => !v), title: '学习任务单：下载 PDF / 提交任务（打字·语音·照片）' }, '📋 任务单'),
           h('button', { className: 'ai-teach-btn', onClick: openAsk, disabled: status === 'quiz' || status === 'game' || status === 'audio' || status === 'asking' || status === 'answering' || status === 'ended' }, '🙋 打断·提问'),
           h('button', { className: 'ai-teach-btn danger', onClick: endClass, disabled: busy === 'end' }, '结束课堂')),
-        error && status !== 'asking' ? h('div', { className: 'ai-teach-err' }, error) : null)
+        error && status !== 'asking' ? h('div', { className: 'ai-teach-err' }, error) : null,
+        showTask ? h(TaskSheetPanel, { sid, teach, onToast, onClose: () => setShowTask(false) }) : null)
     }
 
     function PrepView(props) {
